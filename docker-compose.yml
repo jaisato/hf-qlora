@@ -1,0 +1,53 @@
+name: hf-qlora-wsl2
+
+x-common: &common
+  image: hf-qlora-wsl2:latest
+  build:
+    context: .
+    args:
+      TORCH_VERSION: "2.7.0"
+      PYTORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu128"
+  env_file:
+    - .env
+  working_dir: /workspace
+  volumes:
+    - .:/workspace
+    - hf_cache:/root/.cache/huggingface
+    - torch_cache:/root/.cache/torch
+    - wandb_runs:/workspace/wandb
+  ipc: host
+  shm_size: "8gb"
+  stdin_open: true
+  tty: true
+
+services:
+  test-gpu:
+    <<: *common
+    gpus: all
+    command: python -m src.check_gpu
+
+  train:
+    <<: *common
+    gpus: all
+    command: python -m src.train --config configs/qwen15b_8gb.yaml
+
+  shell:
+    <<: *common
+    gpus: all
+    command: bash
+
+  api:
+    <<: *common
+    gpus: all
+    ports:
+      - "8000:8000"
+    environment:
+      BASE_MODEL_ID: ${BASE_MODEL_ID:-Qwen/Qwen2.5-1.5B-Instruct}
+      ADAPTER_DIR_OR_REPO: ${ADAPTER_DIR_OR_REPO:-outputs/qwen15b_qlora_asus/final_adapter}
+      API_USE_4BIT: ${API_USE_4BIT:-true}
+    command: uvicorn api.app:app --host 0.0.0.0 --port 8000
+
+volumes:
+  hf_cache:
+  torch_cache:
+  wandb_runs:

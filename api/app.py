@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import os
+import threading
+from contextlib import asynccontextmanager
+from typing import Literal
+
+import torch
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from src.infer import generate_text
+from src.model_loader import load_model_for_inference
+
+state: dict[str, object] = {}
+generation_lock = threading.Lock()
+
+
+class ChatMessage(BaseModel):
+    role: Literal["system", "user", "assistant"] = "user"
+    content: str
+
+
+class GenerateRequest(BaseModel):
+    prompt: str | None = Field(default=None, description="Prompt simple de usuario.")
+    messages: list[ChatMessage] | None = Field(default=None, description="Mensajes tipo chat.")
+    max_new_tokens: int = 256
+    temperature: float = 0.7
+    top_p: float = 0.9
+    repetition_penalty: float = 1.05
+
+
+class GenerateResponse(BaseModel):
+    text: str
+    base_model_id: str
+    adapter: str | None
+
+
+def _env_bool(name: str, default: bool = True) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    base_model_id = os.getenv("BASE_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct")
+    adapter = os.getenv("ADAPTER_DIR_OR_REPO", "outputs/qwen15b_qlora_asus/final_adapter")
+    use_4bit = _env_bool("API_USE_4BIT", True)
+
+    model, tokenizer = load_model_for_inference(
+        base_model_id=base_model_id,
+        adapter_dir_or_repo=adapter,
+        use_4bit=use_4bit,
+        trust_remote_code=_env_bool("TRUST_REMOTE_CODE", False),
+        mixed_precision=os.getenv("MIXED_PRECISION", "auto"),
+        attn_implementation=os.getenv("ATTN_IMPLEMENTATION", "sdpa"),
+    )
+    state["model"] = model
+    state["tokenizer"] = tokenizer
+    state["base_model_id"] = base_model_id
+    state["adapter"] = adapter
+    yield
+    state.clear()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+app = FastAPI(
+    title="HF QLoRA Local API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/health")
+def health():
+    return {
+        "ok": True,
+        "loaded": "model" in state,
+        "cuda": torch.cuda.is_available(),
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "base_model_id": state.get("base_model_id"),
+        "adapter": state.get("adapter"),
+    }
+
+
+@app.post("/generate", response_model=GenerateResponse)
+def generate(req: GenerateRequest):
+    if "model" not in state or "tokenizer" not in state:
+        raise HTTPException(status_code=503, detail="Modelo no cargado.")
+
+    system_prompt = None
+    prompt = req.prompt
+
+    if req.messages:
+        system_parts = [m.content for m in req.messages if m.role == "system"]
+        user_parts = [m.content for m in req.messages if m.role == "user"]
+        system_prompt = system_parts[-1] if system_parts else None
+        prompt = user_parts[-1] if user_parts else prompt
+
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Envía prompt o messages con un mensaje user.")
+
+    with generation_lock:
+        text = generate_text(
+            state["model"],
+            state["tokenizer"],
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_new_tokens=req.max_new_tokens,
+            temperature=req.temperature,
+            top_p=req.top_p,
+            repetition_penalty=req.repetition_penalty,
+        )
+
+    return GenerateResponse(
+        text=text,
+        base_model_id=str(state.get("base_model_id")),
+        adapter=str(state.get("adapter")) if state.get("adapter") else None,
+    )

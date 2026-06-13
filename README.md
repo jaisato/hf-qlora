@@ -1,0 +1,275 @@
+# HF QLoRA WSL2 Docker Kit
+
+Proyecto completo para entrenar localmente un modelo de Hugging Face con una GPU NVIDIA de 8 GB de VRAM en WSL2 Ubuntu + Docker.
+
+Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU NVIDIA portátil de 8 GB. Si tu `nvidia-smi` muestra otra GPU, no pasa nada: el perfil por defecto está pensado para el límite de 8 GB.
+
+## Qué incluye
+
+- Fine-tuning SFT de LLM causal con `trl.SFTTrainer`.
+- LoRA/QLoRA con `peft` + `bitsandbytes` 4-bit NF4.
+- Modelo por defecto: `Qwen/Qwen2.5-1.5B-Instruct`.
+- Perfil rápido: `Qwen/Qwen2.5-0.5B-Instruct`.
+- Perfil experimental: `Qwen/Qwen2.5-3B-Instruct`.
+- Docker GPU para WSL2 Ubuntu.
+- Dataset local JSONL de ejemplo.
+- Entrenamiento con W&B offline por defecto.
+- Publicación opcional a Hugging Face Hub usando `HF_TOKEN`.
+- API local FastAPI para inferencia.
+- Script CLI para chat/inferencia.
+- Script para mergear el adaptador LoRA.
+- CI básico de sintaxis/tests.
+
+## Requisitos en Windows + WSL2
+
+En PowerShell como administrador:
+
+```powershell
+wsl --update
+wsl --install -d Ubuntu
+wsl -l -v
+```
+
+Asegúrate de que Ubuntu esté en versión 2. Si no:
+
+```powershell
+wsl --set-version Ubuntu 2
+wsl --set-default-version 2
+```
+
+Instala Docker Desktop, activa:
+
+- Settings > General > Use WSL 2 based engine
+- Settings > Resources > WSL Integration > Ubuntu
+- GPU support funciona con `--gpus all`
+
+Trabaja dentro del filesystem Linux, no en `/mnt/c`, para evitar I/O lento:
+
+```bash
+mkdir -p ~/projects
+cd ~/projects
+```
+
+## Configuración de memoria WSL opcional
+
+Copia `.wslconfig.example` a `C:\Users\<TU_USUARIO>\.wslconfig` y reinicia WSL:
+
+```powershell
+wsl --shutdown
+```
+
+Con 64 GB de RAM, el ejemplo reserva hasta 56 GB a WSL y 16 GB de swap. Ajusta si usas muchas apps abiertas.
+
+## Primer arranque
+
+```bash
+unzip hf-qlora-wsl2-docker-kit.zip
+cd hf-qlora-wsl2-docker-kit
+
+cp .env.example .env
+nano .env
+```
+
+Pon tu token de Hugging Face en `.env`:
+
+```env
+HF_TOKEN=hf_xxx
+HF_HUB_REPO_ID=tu_usuario/qwen15b-qlora-asus
+HF_HUB_PRIVATE=true
+```
+
+El token necesita permisos de escritura si vas a publicar.
+
+## Build Docker
+
+```bash
+docker compose build
+```
+
+## Validar GPU dentro de Docker
+
+```bash
+docker compose run --rm test-gpu
+```
+
+Deberías ver `torch.cuda.is_available(): True` y el nombre de tu GPU.
+
+## Entrenamiento rápido de humo, recomendado primero
+
+Usa el modelo 0.5B para verificar todo:
+
+```bash
+docker compose run --rm train python -m src.train --config configs/qwen05b_smoke.yaml
+```
+
+## Entrenamiento recomendado para 8 GB VRAM
+
+```bash
+docker compose run --rm train
+```
+
+Equivale a:
+
+```bash
+docker compose run --rm train python -m src.train --config configs/qwen15b_8gb.yaml
+```
+
+La salida queda en:
+
+```text
+outputs/qwen15b_qlora_asus/final_adapter
+```
+
+## Inferencia CLI después de entrenar
+
+```bash
+docker compose run --rm train python -m src.infer \
+  --config configs/qwen15b_8gb.yaml \
+  --prompt "Dame una checklist para desplegar un modelo LoRA en local."
+```
+
+También puedes entrar en modo interactivo:
+
+```bash
+docker compose run --rm train python -m src.infer --config configs/qwen15b_8gb.yaml
+```
+
+## API local FastAPI
+
+Después de entrenar:
+
+```bash
+docker compose up api
+```
+
+Prueba:
+
+```bash
+curl -X POST http://localhost:8000/generate \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Explica QLoRA en 5 líneas.","max_new_tokens":180}'
+```
+
+Health check:
+
+```bash
+curl http://localhost:8000/health
+```
+
+## Publicar adaptador en Hugging Face Hub
+
+Edita `.env`:
+
+```env
+HF_TOKEN=hf_xxx
+HF_HUB_REPO_ID=tu_usuario/qwen15b-qlora-asus
+HF_HUB_PRIVATE=true
+```
+
+Entrena con push automático activando `hub.push_to_hub: true` en el YAML, o publica manualmente:
+
+```bash
+docker compose run --rm train python -m src.push_to_hub \
+  --config configs/qwen15b_8gb.yaml
+```
+
+## Mergear adaptador LoRA con el modelo base
+
+Para generar un modelo fusionado:
+
+```bash
+docker compose run --rm train python -m src.merge_adapter \
+  --config configs/qwen15b_8gb.yaml \
+  --output-dir outputs/qwen15b_qlora_asus/merged
+```
+
+En 1.5B debería caber en 8 GB. En 3B puede requerir bajar carga o usar CPU/RAM.
+
+## Tu propio dataset
+
+Formato recomendado JSONL:
+
+```json
+{"instruction":"Resume este texto.","input":"Texto largo...","output":"Resumen..."}
+{"instruction":"Responde como experto en MLOps.","input":"¿Qué es un model registry?","output":"Un model registry..."}
+```
+
+Archivos por defecto:
+
+```text
+data/train.jsonl
+data/eval.jsonl
+```
+
+También soporta formatos TRL:
+
+```json
+{"prompt":"Pregunta","completion":"Respuesta"}
+```
+
+o conversación:
+
+```json
+{"messages":[{"role":"user","content":"Hola"},{"role":"assistant","content":"Hola, ¿en qué ayudo?"}]}
+```
+
+## Ajustes para 8 GB VRAM
+
+El perfil recomendado usa:
+
+- `load_in_4bit: true`
+- LoRA `r: 8`
+- batch por GPU `1`
+- gradient accumulation `16`
+- `max_length: 768`
+- gradient checkpointing
+- optimizador `paged_adamw_8bit`
+
+Si hay OOM:
+
+1. Baja `training.max_length` a `512`.
+2. Baja LoRA `r` a `4`.
+3. Usa `configs/qwen05b_smoke.yaml`.
+4. Cierra apps que usen GPU.
+5. Revisa que Docker tenga GPU y suficiente RAM WSL.
+
+## Comandos útiles
+
+```bash
+make build
+make gpu
+make smoke
+make train
+make api
+make chat PROMPT="¿Qué aprendiste del dataset?"
+make push
+```
+
+## Estructura
+
+```text
+.
+├── api/
+│   └── app.py
+├── configs/
+│   ├── qwen05b_smoke.yaml
+│   ├── qwen15b_8gb.yaml
+│   └── qwen3b_8gb_experimental.yaml
+├── data/
+│   ├── train.jsonl
+│   └── eval.jsonl
+├── docs/
+│   ├── DATASET_FORMAT.md
+│   └── TROUBLESHOOTING.md
+├── scripts/
+├── src/
+├── tests/
+├── Dockerfile
+├── docker-compose.yml
+├── Makefile
+└── .env.example
+```
+
+## Seguridad
+
+No subas `.env` a Git. `HF_TOKEN` nunca debe quedar en commits, issues, notebooks ni capturas.

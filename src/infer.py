@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import torch
+from rich.console import Console
+
+from src.config import load_config
+from src.model_loader import load_model_for_inference
+
+console = Console()
+
+
+def generate_text(
+    model,
+    tokenizer,
+    prompt: str,
+    system_prompt: str | None = None,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+) -> str:
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    prompt_text = tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    inputs = tokenizer(prompt_text, return_tensors="pt")
+    device = next(model.parameters()).device
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+
+    do_sample = temperature is not None and temperature > 0
+    with torch.inference_mode():
+        output = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample,
+            temperature=temperature if do_sample else None,
+            top_p=top_p if do_sample else None,
+            repetition_penalty=repetition_penalty,
+            pad_token_id=tokenizer.eos_token_id,
+        )
+
+    new_tokens = output[0][inputs["input_ids"].shape[-1]:]
+    return tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Inferencia local con modelo base + adaptador LoRA.")
+    parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
+    parser.add_argument("--base-model-id", default=None)
+    parser.add_argument("--adapter-dir", default=None)
+    parser.add_argument("--prompt", default=None)
+    parser.add_argument("--system-prompt", default=None)
+    parser.add_argument("--max-new-tokens", type=int, default=None)
+    parser.add_argument("--temperature", type=float, default=None)
+    parser.add_argument("--top-p", type=float, default=None)
+    parser.add_argument("--no-4bit", action="store_true")
+    args = parser.parse_args()
+
+    cfg = load_config(args.config) if Path(args.config).exists() else {}
+    model_cfg = cfg.get("model", {})
+    dataset_cfg = cfg.get("dataset", {})
+    generation_cfg = cfg.get("generation", {})
+    training_cfg = cfg.get("training", {})
+
+    base_model_id = args.base_model_id or model_cfg.get("base_model_id", "Qwen/Qwen2.5-1.5B-Instruct")
+    adapter_dir = args.adapter_dir or training_cfg.get("final_adapter_dir")
+
+    model, tokenizer = load_model_for_inference(
+        base_model_id=base_model_id,
+        adapter_dir_or_repo=adapter_dir,
+        use_4bit=not args.no_4bit and bool(model_cfg.get("use_4bit", True)),
+        trust_remote_code=bool(model_cfg.get("trust_remote_code", False)),
+        mixed_precision=model_cfg.get("mixed_precision", "auto"),
+        attn_implementation=model_cfg.get("attn_implementation", "sdpa"),
+    )
+
+    system_prompt = args.system_prompt or dataset_cfg.get("system_prompt")
+    max_new_tokens = args.max_new_tokens or int(generation_cfg.get("max_new_tokens", 256))
+    temperature = args.temperature if args.temperature is not None else float(generation_cfg.get("temperature", 0.7))
+    top_p = args.top_p if args.top_p is not None else float(generation_cfg.get("top_p", 0.9))
+    repetition_penalty = float(generation_cfg.get("repetition_penalty", 1.05))
+
+    if args.prompt:
+        answer = generate_text(
+            model,
+            tokenizer,
+            prompt=args.prompt,
+            system_prompt=system_prompt,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+        )
+        console.print(answer)
+        return
+
+    console.print("[bold]Modo interactivo. Ctrl+C para salir.[/bold]")
+    while True:
+        try:
+            prompt = input("\nUsuario> ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            break
+        if not prompt:
+            continue
+        answer = generate_text(
+            model,
+            tokenizer,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+        )
+        console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
+
+
+if __name__ == "__main__":
+    main()

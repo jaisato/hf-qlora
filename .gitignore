@@ -1,0 +1,16 @@
+.env
+*.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+outputs/
+wandb/
+.cache/
+data/*.arrow
+data/*.parquet
+.DS_Store
+*.log
+*.tmp
+.ipynb_checkpoints/

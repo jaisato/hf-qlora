@@ -1,0 +1,9 @@
+[wsl2]
+memory=56GB
+processors=16
+swap=16GB
+localhostForwarding=true
+
+[experimental]
+autoMemoryReclaim=gradual
+sparseVhd=true

@@ -1,0 +1,75 @@
+project_name: hf-qlora-wsl2
+seed: 42
+
+model:
+  base_model_id: Qwen/Qwen2.5-1.5B-Instruct
+  trust_remote_code: false
+  attn_implementation: sdpa
+  use_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  mixed_precision: auto
+
+dataset:
+  train_file: null
+  eval_file: null
+  hf_dataset: HuggingFaceH4/ultrachat_200k
+  hf_config: null
+  train_split: "train_sft[:1000]"
+  eval_split: "test_sft[:100]"
+  max_train_samples: null
+  max_eval_samples: null
+  dataset_num_proc: 1
+  system_prompt: "You are a helpful, clear, and precise assistant."
+
+training:
+  output_dir: outputs/qwen15b_ultrachat
+  final_adapter_dir: outputs/qwen15b_ultrachat/final_adapter
+  run_name: qwen15b-ultrachat-qlora-asus-8gb
+  num_train_epochs: 3
+  max_steps: -1
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 16
+  learning_rate: 0.0002
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.03
+  weight_decay: 0.0
+  max_grad_norm: 0.3
+  max_length: 768
+  packing: false
+  gradient_checkpointing: true
+  optim: paged_adamw_8bit
+  logging_steps: 5
+  save_steps: 50
+  eval_steps: 50
+  save_total_limit: 2
+  report_to: wandb
+  torch_empty_cache_steps: 10
+  resume_from_checkpoint: null
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  bias: none
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+hub:
+  push_to_hub: false
+  repo_id_env: HF_HUB_REPO_ID
+  private_env: HF_HUB_PRIVATE
+  commit_message: "QLoRA adapter trained locally on ASUS ROG Strix 16"
+
+generation:
+  max_new_tokens: 256
+  temperature: 0.7
+  top_p: 0.9
+  repetition_penalty: 1.05

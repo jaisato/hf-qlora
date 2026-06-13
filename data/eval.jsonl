@@ -1,0 +1,4 @@
+{"instruction": "¿Qué hago si aparece CUDA out of memory?", "input": "", "output": "Baja `max_length`, usa batch size 1, reduce LoRA `r`, activa gradient checkpointing y confirma que el modelo está cargado en 4 bits."}
+{"instruction": "¿Dónde queda el adaptador entrenado?", "input": "", "output": "Por defecto queda en `outputs/qwen15b_qlora_asus/final_adapter`."}
+{"instruction": "¿Cómo publico el resultado en Hugging Face?", "input": "", "output": "Configura `HF_TOKEN` y `HF_HUB_REPO_ID` en `.env`, y ejecuta `python -m src.push_to_hub --config configs/qwen15b_8gb.yaml` dentro del contenedor."}
+{"instruction": "¿Cuál es la ventaja de QLoRA?", "input": "", "output": "QLoRA reduce memoria cargando el modelo base en 4 bits y entrenando adaptadores pequeños, lo que permite fine-tuning en GPUs con VRAM limitada."}
