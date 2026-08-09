@@ -16,13 +16,20 @@ state: dict[str, object] = {}
 generation_lock = threading.Lock()
 
 
+# Both request shapes feed the same tokenizer, so they share one ceiling.
+MAX_TEXT_CHARS = 32_000
+
+
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"] = "user"
-    content: str = Field(min_length=1, max_length=32_000)
+    content: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
 
 
 class GenerateRequest(BaseModel):
-    prompt: str | None = Field(default=None, description="Prompt simple de usuario.")
+    # The same ceiling as ChatMessage.content: `prompt` is the other documented
+    # way in, and leaving it unbounded means an oversized request is tokenised
+    # and copied to the device regardless of the limit on the chat form.
+    prompt: str | None = Field(default=None, max_length=MAX_TEXT_CHARS, description="Prompt simple de usuario.")
     messages: list[ChatMessage] | None = Field(default=None, description="Mensajes tipo chat.")
     # Bounded on purpose: these land straight in model.generate(). An
     # unbounded max_new_tokens lets one request hold the generation lock - and
