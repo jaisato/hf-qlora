@@ -36,8 +36,12 @@ def split_messages_to_prompt_completion(
     if last_assistant_idx is None:
         raise ValueError("El campo messages debe contener al menos un mensaje assistant.")
 
+    # The completion is the last assistant turn and nothing else. Slicing to
+    # the end instead swept up any trailing turns - a conversation ending on a
+    # user message would train the model to emit that user turn as part of its
+    # own answer.
     prompt = messages[:last_assistant_idx]
-    completion = messages[last_assistant_idx:]
+    completion = [messages[last_assistant_idx]]
     prompt = _prepend_system(prompt, system_prompt)
     return {"prompt": prompt, "completion": completion}
 

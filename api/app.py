@@ -18,16 +18,20 @@ generation_lock = threading.Lock()
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"] = "user"
-    content: str
+    content: str = Field(min_length=1, max_length=32_000)
 
 
 class GenerateRequest(BaseModel):
     prompt: str | None = Field(default=None, description="Prompt simple de usuario.")
     messages: list[ChatMessage] | None = Field(default=None, description="Mensajes tipo chat.")
-    max_new_tokens: int = 256
-    temperature: float = 0.7
-    top_p: float = 0.9
-    repetition_penalty: float = 1.05
+    # Bounded on purpose: these land straight in model.generate(). An
+    # unbounded max_new_tokens lets one request hold the generation lock - and
+    # the GPU - for as long as it likes, and out-of-range sampling values make
+    # transformers raise deep in the stack instead of returning a 422.
+    max_new_tokens: int = Field(default=256, ge=1, le=4096)
+    temperature: float = Field(default=0.7, gt=0.0, le=5.0)
+    top_p: float = Field(default=0.9, gt=0.0, le=1.0)
+    repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
 
 
 class GenerateResponse(BaseModel):
