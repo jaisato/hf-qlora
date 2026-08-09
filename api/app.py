@@ -7,7 +7,7 @@ from typing import Literal
 
 import torch
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from src.infer import generate_text
 from src.model_loader import load_model_for_inference
@@ -40,8 +40,20 @@ class GenerateRequest(BaseModel):
     # request for greedy decoding (do_sample=False), so 0 is a supported
     # value rather than an invalid one. Negatives stay rejected.
     temperature: float = Field(default=0.7, ge=0.0, le=5.0)
-    top_p: float = Field(default=0.9, gt=0.0, le=1.0)
+    # Validated conditionally below: 0 is only meaningful when sampling is off.
+    top_p: float = Field(default=0.9, ge=0.0, le=1.0)
     repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
+
+    @model_validator(mode="after")
+    def _top_p_requires_sampling(self) -> "GenerateRequest":
+        # generate_text() drops top_p entirely when temperature is 0, so
+        # top_p=0 is a valid part of a greedy request and used to be accepted.
+        # With sampling on it is meaningless, and transformers would raise deep
+        # in the stack, so it stays rejected there.
+        if self.top_p == 0.0 and self.temperature > 0.0:
+            raise ValueError("top_p must be greater than 0 unless temperature is 0 (greedy decoding)")
+
+        return self
 
 
 class GenerateResponse(BaseModel):
