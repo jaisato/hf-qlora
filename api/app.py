@@ -29,7 +29,10 @@ class GenerateRequest(BaseModel):
     # the GPU - for as long as it likes, and out-of-range sampling values make
     # transformers raise deep in the stack instead of returning a 422.
     max_new_tokens: int = Field(default=256, ge=1, le=4096)
-    temperature: float = Field(default=0.7, gt=0.0, le=5.0)
+    # ge, not gt: generate_text() treats a non-positive temperature as the
+    # request for greedy decoding (do_sample=False), so 0 is a supported
+    # value rather than an invalid one. Negatives stay rejected.
+    temperature: float = Field(default=0.7, ge=0.0, le=5.0)
     top_p: float = Field(default=0.9, gt=0.0, le=1.0)
     repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
 
