@@ -30,3 +30,30 @@ def test_prompt_completion_string():
     out = to_prompt_completion({"prompt": "Pregunta", "completion": "Respuesta"})
     assert out["prompt"][0]["role"] == "user"
     assert out["completion"][0]["role"] == "assistant"
+
+
+def test_completion_excludes_turns_after_the_last_assistant():
+    """A conversation may end on a user turn; only the assistant reply is the target."""
+    messages = [
+        {"role": "user", "content": "Hola"},
+        {"role": "assistant", "content": "Respuesta"},
+        {"role": "user", "content": "Turno colgante"},
+    ]
+    out = split_messages_to_prompt_completion(messages)
+
+    assert out["completion"] == [{"role": "assistant", "content": "Respuesta"}]
+    assert all(m["role"] != "assistant" for m in out["prompt"])
+
+
+def test_completion_is_a_single_assistant_turn():
+    messages = [
+        {"role": "user", "content": "Hola"},
+        {"role": "assistant", "content": "Uno"},
+        {"role": "user", "content": "Y?"},
+        {"role": "assistant", "content": "Dos"},
+    ]
+    out = split_messages_to_prompt_completion(messages)
+
+    assert len(out["completion"]) == 1
+    assert out["completion"][0]["content"] == "Dos"
+    assert len(out["prompt"]) == 3

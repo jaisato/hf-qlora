@@ -7,7 +7,7 @@ from typing import Literal
 
 import torch
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from src.infer import generate_text
 from src.model_loader import load_model_for_inference
@@ -16,18 +16,44 @@ state: dict[str, object] = {}
 generation_lock = threading.Lock()
 
 
+# Both request shapes feed the same tokenizer, so they share one ceiling.
+MAX_TEXT_CHARS = 32_000
+
+
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"] = "user"
-    content: str
+    content: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
 
 
 class GenerateRequest(BaseModel):
-    prompt: str | None = Field(default=None, description="Prompt simple de usuario.")
+    # The same ceiling as ChatMessage.content: `prompt` is the other documented
+    # way in, and leaving it unbounded means an oversized request is tokenised
+    # and copied to the device regardless of the limit on the chat form.
+    prompt: str | None = Field(default=None, max_length=MAX_TEXT_CHARS, description="Prompt simple de usuario.")
     messages: list[ChatMessage] | None = Field(default=None, description="Mensajes tipo chat.")
-    max_new_tokens: int = 256
-    temperature: float = 0.7
-    top_p: float = 0.9
-    repetition_penalty: float = 1.05
+    # Bounded on purpose: these land straight in model.generate(). An
+    # unbounded max_new_tokens lets one request hold the generation lock - and
+    # the GPU - for as long as it likes, and out-of-range sampling values make
+    # transformers raise deep in the stack instead of returning a 422.
+    max_new_tokens: int = Field(default=256, ge=1, le=4096)
+    # ge, not gt: generate_text() treats a non-positive temperature as the
+    # request for greedy decoding (do_sample=False), so 0 is a supported
+    # value rather than an invalid one. Negatives stay rejected.
+    temperature: float = Field(default=0.7, ge=0.0, le=5.0)
+    # Validated conditionally below: 0 is only meaningful when sampling is off.
+    top_p: float = Field(default=0.9, ge=0.0, le=1.0)
+    repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
+
+    @model_validator(mode="after")
+    def _top_p_requires_sampling(self) -> "GenerateRequest":
+        # generate_text() drops top_p entirely when temperature is 0, so
+        # top_p=0 is a valid part of a greedy request and used to be accepted.
+        # With sampling on it is meaningless, and transformers would raise deep
+        # in the stack, so it stays rejected there.
+        if self.top_p == 0.0 and self.temperature > 0.0:
+            raise ValueError("top_p must be greater than 0 unless temperature is 0 (greedy decoding)")
+
+        return self
 
 
 class GenerateResponse(BaseModel):
