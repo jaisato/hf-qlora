@@ -1,65 +1,39 @@
 from __future__ import annotations
 
+import asyncio
 import os
-import threading
 from contextlib import asynccontextmanager
-from typing import Literal
 
 import torch
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from fastapi import FastAPI, HTTPException, Response, status
+from starlette.concurrency import run_in_threadpool
 
+from api.schemas import (
+    GENERATION_QUEUE_TIMEOUT_S,
+    GenerateRequest,
+    GenerateResponse,
+)
+from src.chat import ContextBudgetExceeded
 from src.infer import generate_text
 from src.model_loader import load_model_for_inference
 
 state: dict[str, object] = {}
-generation_lock = threading.Lock()
 
-
-# Both request shapes feed the same tokenizer, so they share one ceiling.
-MAX_TEXT_CHARS = 32_000
-
-
-class ChatMessage(BaseModel):
-    role: Literal["system", "user", "assistant"] = "user"
-    content: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-
-
-class GenerateRequest(BaseModel):
-    # The same ceiling as ChatMessage.content: `prompt` is the other documented
-    # way in, and leaving it unbounded means an oversized request is tokenised
-    # and copied to the device regardless of the limit on the chat form.
-    prompt: str | None = Field(default=None, max_length=MAX_TEXT_CHARS, description="Prompt simple de usuario.")
-    messages: list[ChatMessage] | None = Field(default=None, description="Mensajes tipo chat.")
-    # Bounded on purpose: these land straight in model.generate(). An
-    # unbounded max_new_tokens lets one request hold the generation lock - and
-    # the GPU - for as long as it likes, and out-of-range sampling values make
-    # transformers raise deep in the stack instead of returning a 422.
-    max_new_tokens: int = Field(default=256, ge=1, le=4096)
-    # ge, not gt: generate_text() treats a non-positive temperature as the
-    # request for greedy decoding (do_sample=False), so 0 is a supported
-    # value rather than an invalid one. Negatives stay rejected.
-    temperature: float = Field(default=0.7, ge=0.0, le=5.0)
-    # Validated conditionally below: 0 is only meaningful when sampling is off.
-    top_p: float = Field(default=0.9, ge=0.0, le=1.0)
-    repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
-
-    @model_validator(mode="after")
-    def _top_p_requires_sampling(self) -> "GenerateRequest":
-        # generate_text() drops top_p entirely when temperature is 0, so
-        # top_p=0 is a valid part of a greedy request and used to be accepted.
-        # With sampling on it is meaningless, and transformers would raise deep
-        # in the stack, so it stays rejected there.
-        if self.top_p == 0.0 and self.temperature > 0.0:
-            raise ValueError("top_p must be greater than 0 unless temperature is 0 (greedy decoding)")
-
-        return self
-
-
-class GenerateResponse(BaseModel):
-    text: str
-    base_model_id: str
-    adapter: str | None
+# Sólo se genera de una en una: la GPU no da para más.
+#
+# Antes esto era un `threading.Lock` tomado dentro del endpoint, que era
+# síncrono. FastAPI ejecuta los endpoints síncronos en el pool de hilos de
+# AnyIO (40 por defecto), así que una petición que llegaba con el pool lleno
+# esperaba primero un hilo -sin límite de tiempo y sin que nadie lo midiera- y
+# sólo después alcanzaba el `acquire(timeout=...)`. Con más de 40 peticiones a
+# la vez la espera real superaba el tiempo configurado, de modo que el tope no
+# acotaba lo que decía acotar.
+#
+# Con un semáforo asíncrono la espera ocurre en el bucle de eventos, sin ocupar
+# un hilo, y el cronómetro corre desde que la petición entra. El trabajo
+# bloqueante se manda a un hilo sólo cuando ya tiene turno, así que los que
+# esperan no llenan el pool.
+generation_slot: asyncio.Semaphore | None = None
 
 
 def _env_bool(name: str, default: bool = True) -> bool:
@@ -71,6 +45,11 @@ def _env_bool(name: str, default: bool = True) -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global generation_slot
+    # Se crea dentro del lifespan para que quede ligado al bucle que atiende
+    # las peticiones.
+    generation_slot = asyncio.Semaphore(1)
+
     base_model_id = os.getenv("BASE_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct")
     adapter = os.getenv("ADAPTER_DIR_OR_REPO", "outputs/qwen15b_qlora_asus/final_adapter")
     use_4bit = _env_bool("API_USE_4BIT", True)
@@ -101,10 +80,20 @@ app = FastAPI(
 
 
 @app.get("/health")
-def health():
+def health(response: Response):
+    loaded = "model" in state and "tokenizer" in state
+
+    # `ok` era siempre True, incluso sin modelo cargado. Una sonda de readiness
+    # daba por buena la instancia y el balanceador le mandaba tráfico que sólo
+    # podía responder 503, así que el arranque (que tarda: hay que cargar los
+    # pesos) parecía un fallo del servicio. Ahora el estado del modelo se
+    # refleja en el código de respuesta.
+    if not loaded:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
     return {
-        "ok": True,
-        "loaded": "model" in state,
+        "ok": loaded,
+        "loaded": loaded,
         "cuda": torch.cuda.is_available(),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "base_model_id": state.get("base_model_id"),
@@ -113,33 +102,78 @@ def health():
 
 
 @app.post("/generate", response_model=GenerateResponse)
-def generate(req: GenerateRequest):
-    if "model" not in state or "tokenizer" not in state:
+async def generate(req: GenerateRequest):
+    if "model" not in state or "tokenizer" not in state or generation_slot is None:
         raise HTTPException(status_code=503, detail="Modelo no cargado.")
 
-    system_prompt = None
+    system_prompt: str | None = None
     prompt = req.prompt
+    history: list[dict] | None = None
 
     if req.messages:
         system_parts = [m.content for m in req.messages if m.role == "system"]
-        user_parts = [m.content for m in req.messages if m.role == "user"]
         system_prompt = system_parts[-1] if system_parts else None
-        prompt = user_parts[-1] if user_parts else prompt
 
-    if not prompt:
+        # Toda la conversación, no sólo el último turno. Antes se enviaba
+        # `user_parts[-1]` y se descartaban los mensajes anteriores y las
+        # respuestas del asistente, de modo que el endpoint anunciaba una
+        # interfaz de chat pero se comportaba como si cada petición fuera la
+        # primera: las preguntas de seguimiento ("¿y en el segundo caso?") no
+        # tenían contexto al que referirse.
+        history = [
+            {"role": m.role, "content": m.content}
+            for m in req.messages
+            if m.role != "system"
+        ]
+
+        if not any(m["role"] == "user" for m in history):
+            history = None
+
+    if not history and not prompt:
         raise HTTPException(status_code=400, detail="Envía prompt o messages con un mensaje user.")
 
-    with generation_lock:
-        text = generate_text(
+    # El cronómetro empieza aquí, cuando la petición entra, y la espera ocurre
+    # en el bucle de eventos sin ocupar un hilo del pool.
+    try:
+        await asyncio.wait_for(
+            generation_slot.acquire(), timeout=GENERATION_QUEUE_TIMEOUT_S
+        )
+    except (asyncio.TimeoutError, TimeoutError):
+        raise HTTPException(
+            status_code=503,
+            detail="El modelo está ocupado; inténtalo de nuevo.",
+            headers={"Retry-After": "5"},
+        )
+
+    try:
+        # Ya tiene turno: ahora sí se ocupa un hilo, y sólo uno.
+        text = await run_in_threadpool(
+            generate_text,
             state["model"],
             state["tokenizer"],
+            # Se pasan los dos. Con `prompt if not history else None` un cliente
+            # que enviara los turnos anteriores en `messages` y la pregunta
+            # nueva en `prompt` perdía la pregunta: el modelo respondía al
+            # último turno del historial. `build_chat_messages` añade el prompt
+            # después del historial, que es justo lo que se espera.
             prompt=prompt,
             system_prompt=system_prompt,
+            history=history,
             max_new_tokens=req.max_new_tokens,
             temperature=req.temperature,
             top_p=req.top_p,
             repetition_penalty=req.repetition_penalty,
         )
+    except ContextBudgetExceeded as exc:
+        # El tope de caracteres no puede garantizar esto: lo comprueba
+        # `generate_text` con el tokenizador delante. Es culpa de la petición,
+        # así que 422 y no 500, y el mensaje dice cuánto sobra.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        # En un `try/finally`: si `generate_text` lanza (OOM de CUDA es el caso
+        # habitual), el turno debe liberarse igualmente o el proceso queda
+        # inservible y todas las peticiones siguientes agotan la espera.
+        generation_slot.release()
 
     return GenerateResponse(
         text=text,

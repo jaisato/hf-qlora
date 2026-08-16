@@ -134,6 +134,11 @@ También puedes entrar en modo interactivo:
 docker compose run --rm train python -m src.infer --config configs/qwen15b_8gb.yaml
 ```
 
+El modo interactivo conserva el historial de la sesión (`/reset` lo vacía) y lo
+recorta por **tokens**, no por número de mensajes: veinte turnos largos
+desbordan la ventana igual que cien cortos, así que se descartan los turnos más
+antiguos hasta que la conversación cabe dejando sitio para la respuesta.
+
 ## API local FastAPI
 
 Después de entrenar:
@@ -150,11 +155,53 @@ curl -X POST http://localhost:8000/generate \
   -d '{"prompt":"Explica QLoRA en 5 líneas.","max_new_tokens":180}'
 ```
 
-Health check:
+Conversación con varios turnos — se envía el historial completo, así que el
+modelo tiene contexto para las preguntas de seguimiento:
 
 ```bash
-curl http://localhost:8000/health
+curl -X POST http://localhost:8000/generate \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[
+        {"role":"system","content":"Responde en español y de forma concisa."},
+        {"role":"user","content":"¿Qué es QLoRA?"},
+        {"role":"assistant","content":"Es fine-tuning con LoRA sobre un modelo cuantizado a 4 bits."},
+        {"role":"user","content":"¿Y cuánta VRAM necesito?"}
+      ]}'
 ```
+
+Dos límites acotan el coste de cada petición: `MAX_MESSAGES` (50) mensajes y
+`MAX_TOTAL_CHARS` (32.000) caracteres **sumando toda la conversación**, incluido
+`prompt`. El segundo es el que de verdad acota: 50 mensajes de 32.000 caracteres
+serían 1,6 millones, y el historial se tokeniza entero y se copia a la GPU en
+cada llamada. El tope total coincide con el que ya regía cuando sólo se enviaba
+un mensaje, de modo que admitir conversación no amplía lo que un cliente puede
+hacer gastar al servidor.
+
+Ese tope es una aproximación: un carácter no es un token -el ratio depende del
+alfabeto- y la plantilla de chat añade los suyos. La comprobación que de verdad
+protege la ventana de contexto se hace con el tokenizador delante, justo antes
+de copiar nada a la GPU, reservando sitio para `max_new_tokens`. Si no cabe, la
+API responde **422** diciendo cuántos tokens ocupa la conversación, cuántos se
+piden de respuesta y cuántos admite el modelo, en lugar de fallar dentro de
+`transformers` o agotar la memoria del dispositivo.
+
+Enviar los turnos anteriores en `messages` y la pregunta nueva en `prompt` es
+válido: el prompt se añade después del historial.
+
+Health check — devuelve **503** mientras el modelo no está cargado, de modo que
+una sonda de readiness no dé por buena la instancia durante el arranque (que
+tarda: hay que descargar y cargar los pesos):
+
+```bash
+curl -i http://localhost:8000/health
+```
+
+### Variables de entorno de la API
+
+| Variable | Por defecto | Descripción |
+|----------|-------------|-------------|
+| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. |
+| `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
 
 ## Publicar adaptador en Hugging Face Hub
 

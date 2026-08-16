@@ -6,26 +6,45 @@ from pathlib import Path
 import torch
 from rich.console import Console
 
+from src.chat import (
+    ContextBudgetExceeded,
+    advance_conversation,
+    build_chat_messages,
+    resolve_context_limit,
+    trim_history_to_budget,
+)
 from src.config import load_config
 from src.model_loader import load_model_for_inference
 
 console = Console()
 
 
+def _prompt_tokens(tokenizer, history: list[dict], system_prompt: str | None) -> int:
+    """Tokens que ocupa el historial ya renderizado con la plantilla de chat."""
+    text = tokenizer.apply_chat_template(
+        build_chat_messages(system_prompt=system_prompt, history=history),
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    return len(tokenizer(text)["input_ids"])
+
+
 def generate_text(
     model,
     tokenizer,
-    prompt: str,
+    prompt: str | None = None,
     system_prompt: str | None = None,
     max_new_tokens: int = 256,
     temperature: float = 0.7,
     top_p: float = 0.9,
     repetition_penalty: float = 1.05,
+    history: list[dict] | None = None,
 ) -> str:
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
+    messages = build_chat_messages(
+        prompt=prompt,
+        system_prompt=system_prompt,
+        history=history,
+    )
 
     prompt_text = tokenizer.apply_chat_template(
         messages,
@@ -33,6 +52,19 @@ def generate_text(
         add_generation_prompt=True,
     )
     inputs = tokenizer(prompt_text, return_tensors="pt")
+
+    # Comprobación real del presupuesto, antes de copiar nada al dispositivo.
+    # El tope de caracteres de la API es una aproximación -un carácter no es un
+    # token, y la plantilla de chat añade los suyos-, así que una petición puede
+    # pasar aquel filtro y no caber igualmente. Sin esto, `generate()` falla
+    # dentro de transformers o agota la memoria de la GPU; con esto, la llamada
+    # se rechaza con un error que dice exactamente cuánto sobra.
+    limit = resolve_context_limit(model, tokenizer)
+    prompt_tokens = int(inputs["input_ids"].shape[-1])
+
+    if limit is not None and prompt_tokens + max_new_tokens > limit:
+        raise ContextBudgetExceeded(prompt_tokens, max_new_tokens, limit)
+
     device = next(model.parameters()).device
     inputs = {k: v.to(device) for k, v in inputs.items()}
 
@@ -103,7 +135,13 @@ def main():
         console.print(answer)
         return
 
-    console.print("[bold]Modo interactivo. Ctrl+C para salir.[/bold]")
+    console.print("[bold]Modo interactivo. Ctrl+C para salir, /reset para empezar de cero.[/bold]")
+
+    # El modo interactivo trataba cada línea como una conversación nueva: el
+    # modelo no recordaba nada de lo anterior, así que "¿y eso por qué?" no
+    # tenía a qué referirse. Ahora se mantiene el historial de la sesión.
+    history: list[dict] = []
+
     while True:
         try:
             prompt = input("\nUsuario> ").strip()
@@ -112,16 +150,41 @@ def main():
             break
         if not prompt:
             continue
-        answer = generate_text(
-            model,
-            tokenizer,
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            repetition_penalty=repetition_penalty,
+        if prompt == "/reset":
+            history = []
+            console.print("[dim]Conversación reiniciada.[/dim]")
+            continue
+
+        history, answer = advance_conversation(
+            history,
+            prompt,
+            trim=lambda msgs: trim_history_to_budget(
+                msgs,
+                lambda m: _prompt_tokens(tokenizer, m, system_prompt),
+                resolve_context_limit(model, tokenizer),
+                max_new_tokens,
+            ),
+            generate=lambda msgs: generate_text(
+                model,
+                tokenizer,
+                system_prompt=system_prompt,
+                history=msgs,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            ),
         )
+
+        if answer is None:
+            # El mensaje no cabía ni por sí solo. advance_conversation ha
+            # devuelto la conversación tal y como estaba.
+            console.print(
+                "\n[bold red]El mensaje no cabe en el contexto del modelo.[/bold red] "
+                "[dim]Se ha descartado; la conversación sigue intacta.[/dim]"
+            )
+            continue
+
         console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
 
 
