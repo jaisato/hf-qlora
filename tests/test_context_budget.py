@@ -1,0 +1,124 @@
+"""Presupuesto de contexto: límites medidos en tokens, no en caracteres.
+
+El tope de caracteres de la API es una aproximación. Un carácter no es un token
+-el ratio depende del alfabeto- y la plantilla de chat añade sus propios tokens
+de control, así que la comprobación que de verdad protege la ventana de contexto
+necesita el tokenizador. Estas pruebas usan uno de mentira para poder correr sin
+modelo ni GPU.
+"""
+
+from src.chat import ContextBudgetExceeded, resolve_context_limit, trim_history_to_budget
+
+
+class FakeConfig:
+    def __init__(self, max_position_embeddings=None):
+        if max_position_embeddings is not None:
+            self.max_position_embeddings = max_position_embeddings
+
+
+class FakeModel:
+    def __init__(self, max_position_embeddings=None):
+        self.config = FakeConfig(max_position_embeddings)
+
+
+class FakeTokenizer:
+    """Un token por carácter: hace la aritmética evidente."""
+
+    def __init__(self, model_max_length=None):
+        if model_max_length is not None:
+            self.model_max_length = model_max_length
+
+
+def tokens_for(messages):
+    return sum(len(m["content"]) for m in messages)
+
+
+class TestResolveContextLimit:
+    def test_uses_the_model_configuration(self):
+        assert resolve_context_limit(FakeModel(4096), FakeTokenizer()) == 4096
+
+    def test_uses_the_tokenizer_when_the_model_says_nothing(self):
+        assert resolve_context_limit(FakeModel(), FakeTokenizer(2048)) == 2048
+
+    def test_takes_the_smaller_of_the_two(self):
+        assert resolve_context_limit(FakeModel(8192), FakeTokenizer(2048)) == 2048
+
+    def test_ignores_the_unset_sentinel(self):
+        """Muchos tokenizadores traen un centinela enorme cuando no está fijado.
+
+        Tomarlo por un límite real dejaría pasar cualquier conversación.
+        """
+        sentinel = 1000000000000000019884624838656
+        assert resolve_context_limit(FakeModel(4096), FakeTokenizer(sentinel)) == 4096
+
+    def test_returns_none_when_nothing_is_known(self):
+        assert resolve_context_limit(FakeModel(), FakeTokenizer()) is None
+
+
+class TestTrimHistoryToBudget:
+    def test_leaves_a_conversation_that_fits(self):
+        history = [{"role": "user", "content": "hola"}]
+        assert trim_history_to_budget(history, tokens_for, 100, 10) == history
+
+    def test_drops_the_oldest_turns_until_it_fits(self):
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+        ]
+        # 90 tokens of history. With a limit of 60 reserving 10 for the answer,
+        # dropping the oldest turn leaves 50 + 10 = 60, which fits exactly.
+        trimmed = trim_history_to_budget(history, tokens_for, 60, 10)
+        assert [m["content"][0] for m in trimmed] == ["b", "c"]
+        assert tokens_for(trimmed) + 10 <= 60
+
+    def test_drops_as_many_turns_as_needed(self):
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+        ]
+        # A tighter budget has to go further back.
+        trimmed = trim_history_to_budget(history, tokens_for, 30, 10)
+        assert [m["content"][0] for m in trimmed] == ["c"]
+
+    def test_message_count_is_not_what_matters(self):
+        """Veinte turnos cortos caben; dos largos no.
+
+        Un tope por número de mensajes deja pasar los segundos, que es
+        justamente el caso que desborda la ventana.
+        """
+        many_short = [{"role": "user", "content": "x"} for _ in range(20)]
+        assert trim_history_to_budget(many_short, tokens_for, 100, 10) == many_short
+
+        two_long = [
+            {"role": "user", "content": "a" * 500},
+            {"role": "user", "content": "b" * 500},
+        ]
+        assert len(trim_history_to_budget(two_long, tokens_for, 100, 10)) == 1
+
+    def test_keeps_the_last_message_even_if_it_does_not_fit(self):
+        """Recortar no puede arreglar un único mensaje demasiado grande.
+
+        Se devuelve igualmente para que quien llame decida: generate_text lanza
+        ContextBudgetExceeded y la API responde 422.
+        """
+        history = [{"role": "user", "content": "a" * 1000}]
+        assert trim_history_to_budget(history, tokens_for, 100, 10) == history
+
+    def test_no_limit_means_no_trimming(self):
+        history = [{"role": "user", "content": "a" * 10_000}]
+        assert trim_history_to_budget(history, tokens_for, None, 10) == history
+
+    def test_reserves_room_for_the_answer(self):
+        history = [{"role": "user", "content": "a" * 90}, {"role": "user", "content": "b" * 5}]
+        # 95 tokens of history fit in a 100 limit only if nothing is generated.
+        assert len(trim_history_to_budget(history, tokens_for, 100, 50)) == 1
+
+
+class TestContextBudgetExceeded:
+    def test_message_reports_the_three_numbers(self):
+        exc = ContextBudgetExceeded(prompt_tokens=3000, max_new_tokens=1500, limit=4096)
+        text = str(exc)
+        assert "3000" in text and "1500" in text and "4096" in text
+        assert "4500" in text  # the sum that does not fit

@@ -134,6 +134,11 @@ También puedes entrar en modo interactivo:
 docker compose run --rm train python -m src.infer --config configs/qwen15b_8gb.yaml
 ```
 
+El modo interactivo conserva el historial de la sesión (`/reset` lo vacía) y lo
+recorta por **tokens**, no por número de mensajes: veinte turnos largos
+desbordan la ventana igual que cien cortos, así que se descartan los turnos más
+antiguos hasta que la conversación cabe dejando sitio para la respuesta.
+
 ## API local FastAPI
 
 Después de entrenar:
@@ -171,6 +176,17 @@ serían 1,6 millones, y el historial se tokeniza entero y se copia a la GPU en
 cada llamada. El tope total coincide con el que ya regía cuando sólo se enviaba
 un mensaje, de modo que admitir conversación no amplía lo que un cliente puede
 hacer gastar al servidor.
+
+Ese tope es una aproximación: un carácter no es un token -el ratio depende del
+alfabeto- y la plantilla de chat añade los suyos. La comprobación que de verdad
+protege la ventana de contexto se hace con el tokenizador delante, justo antes
+de copiar nada a la GPU, reservando sitio para `max_new_tokens`. Si no cabe, la
+API responde **422** diciendo cuántos tokens ocupa la conversación, cuántos se
+piden de respuesta y cuántos admite el modelo, en lugar de fallar dentro de
+`transformers` o agotar la memoria del dispositivo.
+
+Enviar los turnos anteriores en `messages` y la pregunta nueva en `prompt` es
+válido: el prompt se añade después del historial.
 
 Health check — devuelve **503** mientras el modelo no está cargado, de modo que
 una sonda de readiness no dé por buena la instancia durante el arranque (que

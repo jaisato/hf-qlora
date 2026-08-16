@@ -12,6 +12,7 @@ from api.schemas import (
     GenerateRequest,
     GenerateResponse,
 )
+from src.chat import ContextBudgetExceeded
 from src.infer import generate_text
 from src.model_loader import load_model_for_inference
 
@@ -128,7 +129,12 @@ def generate(req: GenerateRequest):
         text = generate_text(
             state["model"],
             state["tokenizer"],
-            prompt=prompt if not history else None,
+            # Se pasan los dos. Con `prompt if not history else None` un cliente
+            # que enviara los turnos anteriores en `messages` y la pregunta
+            # nueva en `prompt` perdía la pregunta: el modelo respondía al
+            # último turno del historial. `build_chat_messages` añade el prompt
+            # después del historial, que es justo lo que se espera.
+            prompt=prompt,
             system_prompt=system_prompt,
             history=history,
             max_new_tokens=req.max_new_tokens,
@@ -136,6 +142,11 @@ def generate(req: GenerateRequest):
             top_p=req.top_p,
             repetition_penalty=req.repetition_penalty,
         )
+    except ContextBudgetExceeded as exc:
+        # El tope de caracteres no puede garantizar esto: lo comprueba
+        # `generate_text` con el tokenizador delante. Es culpa de la petición,
+        # así que 422 y no 500, y el mensaje dice cuánto sobra.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         # En un `try/finally`: si `generate_text` lanza (OOM de CUDA es el caso
         # habitual), el lock debe liberarse igualmente o el proceso queda

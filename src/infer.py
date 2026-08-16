@@ -6,14 +6,26 @@ from pathlib import Path
 import torch
 from rich.console import Console
 
-from src.chat import build_chat_messages
+from src.chat import (
+    ContextBudgetExceeded,
+    build_chat_messages,
+    resolve_context_limit,
+    trim_history_to_budget,
+)
 from src.config import load_config
 from src.model_loader import load_model_for_inference
 
 console = Console()
 
-# Mensajes que conserva el modo interactivo (usuario + asistente).
-MAX_INTERACTIVE_HISTORY = 20
+
+def _prompt_tokens(tokenizer, history: list[dict], system_prompt: str | None) -> int:
+    """Tokens que ocupa el historial ya renderizado con la plantilla de chat."""
+    text = tokenizer.apply_chat_template(
+        build_chat_messages(system_prompt=system_prompt, history=history),
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    return len(tokenizer(text)["input_ids"])
 
 
 def generate_text(
@@ -39,6 +51,19 @@ def generate_text(
         add_generation_prompt=True,
     )
     inputs = tokenizer(prompt_text, return_tensors="pt")
+
+    # Comprobación real del presupuesto, antes de copiar nada al dispositivo.
+    # El tope de caracteres de la API es una aproximación -un carácter no es un
+    # token, y la plantilla de chat añade los suyos-, así que una petición puede
+    # pasar aquel filtro y no caber igualmente. Sin esto, `generate()` falla
+    # dentro de transformers o agota la memoria de la GPU; con esto, la llamada
+    # se rechaza con un error que dice exactamente cuánto sobra.
+    limit = resolve_context_limit(model, tokenizer)
+    prompt_tokens = int(inputs["input_ids"].shape[-1])
+
+    if limit is not None and prompt_tokens + max_new_tokens > limit:
+        raise ContextBudgetExceeded(prompt_tokens, max_new_tokens, limit)
+
     device = next(model.parameters()).device
     inputs = {k: v.to(device) for k, v in inputs.items()}
 
@@ -145,10 +170,17 @@ def main():
         history.append({"role": "assistant", "content": answer})
 
         # El historial completo se vuelve a tokenizar en cada turno, así que sin
-        # un tope la sesión acaba desbordando la ventana de contexto. Se
-        # conservan los turnos más recientes.
-        if len(history) > MAX_INTERACTIVE_HISTORY:
-            history = history[-MAX_INTERACTIVE_HISTORY:]
+        # un tope la sesión acaba desbordando la ventana de contexto. Contar
+        # mensajes no sirve: veinte turnos largos desbordan igual que cien
+        # cortos, y el fallo aparecería en un turno posterior sin haber llegado
+        # nunca al límite de mensajes. Se mide con el tokenizador, dejando sitio
+        # para la siguiente respuesta.
+        history = trim_history_to_budget(
+            history,
+            lambda msgs: _prompt_tokens(tokenizer, msgs, system_prompt),
+            resolve_context_limit(model, tokenizer),
+            max_new_tokens,
+        )
 
         console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
 
