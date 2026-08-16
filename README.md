@@ -164,8 +164,13 @@ curl -X POST http://localhost:8000/generate \
       ]}'
 ```
 
-Límite de `MAX_MESSAGES` (50) mensajes por petición: el historial se tokeniza
-entero y se copia a la GPU en cada llamada.
+Dos límites acotan el coste de cada petición: `MAX_MESSAGES` (50) mensajes y
+`MAX_TOTAL_CHARS` (32.000) caracteres **sumando toda la conversación**, incluido
+`prompt`. El segundo es el que de verdad acota: 50 mensajes de 32.000 caracteres
+serían 1,6 millones, y el historial se tokeniza entero y se copia a la GPU en
+cada llamada. El tope total coincide con el que ya regía cuando sólo se enviaba
+un mensaje, de modo que admitir conversación no amplía lo que un cliente puede
+hacer gastar al servidor.
 
 Health check — devuelve **503** mientras el modelo no está cargado, de modo que
 una sonda de readiness no dé por buena la instancia durante el arranque (que
@@ -180,6 +185,7 @@ curl -i http://localhost:8000/health
 | Variable | Por defecto | Descripción |
 |----------|-------------|-------------|
 | `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una. |
+| `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
 
 ## Publicar adaptador en Hugging Face Hub
 
