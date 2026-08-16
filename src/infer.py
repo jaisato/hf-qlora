@@ -156,31 +156,43 @@ def main():
 
         history.append({"role": "user", "content": prompt})
 
-        answer = generate_text(
-            model,
-            tokenizer,
-            system_prompt=system_prompt,
-            history=history,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            repetition_penalty=repetition_penalty,
-        )
-
-        history.append({"role": "assistant", "content": answer})
-
-        # El historial completo se vuelve a tokenizar en cada turno, así que sin
-        # un tope la sesión acaba desbordando la ventana de contexto. Contar
-        # mensajes no sirve: veinte turnos largos desbordan igual que cien
-        # cortos, y el fallo aparecería en un turno posterior sin haber llegado
-        # nunca al límite de mensajes. Se mide con el tokenizador, dejando sitio
-        # para la siguiente respuesta.
+        # El recorte va ANTES de generar, no después. El historial completo se
+        # vuelve a tokenizar en cada turno, así que si se recorta al final, el
+        # turno siguiente se envía con lo que quedó del anterior más la pregunta
+        # nueva: basta con que eso se pase del límite para que generate_text
+        # lance ContextBudgetExceeded, y la excepción se lleva por delante la
+        # sesión entera en lugar de descartar los turnos viejos.
+        #
+        # Contar mensajes no sirve como tope: veinte turnos largos desbordan
+        # igual que cien cortos. Se mide con el tokenizador, dejando sitio para
+        # la respuesta.
         history = trim_history_to_budget(
             history,
             lambda msgs: _prompt_tokens(tokenizer, msgs, system_prompt),
             resolve_context_limit(model, tokenizer),
             max_new_tokens,
         )
+
+        try:
+            answer = generate_text(
+                model,
+                tokenizer,
+                system_prompt=system_prompt,
+                history=history,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            )
+        except ContextBudgetExceeded as exc:
+            # Sólo puede ocurrir si el propio mensaje ya no cabe: el recorte
+            # conserva siempre el último. Se avisa y se sigue, en vez de
+            # terminar la sesión.
+            console.print(f"\n[bold red]No cabe en el contexto:[/bold red] {exc}")
+            history.pop()
+            continue
+
+        history.append({"role": "assistant", "content": answer})
 
         console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
 
