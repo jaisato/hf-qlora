@@ -18,10 +18,16 @@ jobs:
           # pydantic: the request-size limits in api/schemas.py are plain model
           # validation, so they are testable without torch - but the models
           # themselves need pydantic at import time.
-          python -m pip install pyyaml pytest pydantic
+          python -m pip install pyyaml pytest pydantic pyflakes
       - name: Syntax compile
         run: |
           python -m py_compile src/*.py api/*.py
+      - name: Static checks
+        # py_compile only parses: it accepts a name that is never defined, so a
+        # dropped import surfaces as a NameError at runtime rather than in CI.
+        # pyflakes catches undefined names and unused imports statically.
+        run: |
+          python -m pyflakes src/*.py api/*.py tests/*.py
       - name: Tests
         run: |
           pytest -q

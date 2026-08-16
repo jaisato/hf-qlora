@@ -7,6 +7,7 @@ import torch
 from rich.console import Console
 
 from src.chat import (
+    ContextBudgetExceeded,
     advance_conversation,
     build_chat_messages,
     resolve_context_limit,
