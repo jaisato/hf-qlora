@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import os
-import threading
 from contextlib import asynccontextmanager
 
 import torch
 from fastapi import FastAPI, HTTPException, Response, status
+from starlette.concurrency import run_in_threadpool
 
 from api.schemas import (
     GENERATION_QUEUE_TIMEOUT_S,
@@ -17,7 +18,22 @@ from src.infer import generate_text
 from src.model_loader import load_model_for_inference
 
 state: dict[str, object] = {}
-generation_lock = threading.Lock()
+
+# Sólo se genera de una en una: la GPU no da para más.
+#
+# Antes esto era un `threading.Lock` tomado dentro del endpoint, que era
+# síncrono. FastAPI ejecuta los endpoints síncronos en el pool de hilos de
+# AnyIO (40 por defecto), así que una petición que llegaba con el pool lleno
+# esperaba primero un hilo -sin límite de tiempo y sin que nadie lo midiera- y
+# sólo después alcanzaba el `acquire(timeout=...)`. Con más de 40 peticiones a
+# la vez la espera real superaba el tiempo configurado, de modo que el tope no
+# acotaba lo que decía acotar.
+#
+# Con un semáforo asíncrono la espera ocurre en el bucle de eventos, sin ocupar
+# un hilo, y el cronómetro corre desde que la petición entra. El trabajo
+# bloqueante se manda a un hilo sólo cuando ya tiene turno, así que los que
+# esperan no llenan el pool.
+generation_slot: asyncio.Semaphore | None = None
 
 
 def _env_bool(name: str, default: bool = True) -> bool:
@@ -29,6 +45,11 @@ def _env_bool(name: str, default: bool = True) -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global generation_slot
+    # Se crea dentro del lifespan para que quede ligado al bucle que atiende
+    # las peticiones.
+    generation_slot = asyncio.Semaphore(1)
+
     base_model_id = os.getenv("BASE_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct")
     adapter = os.getenv("ADAPTER_DIR_OR_REPO", "outputs/qwen15b_qlora_asus/final_adapter")
     use_4bit = _env_bool("API_USE_4BIT", True)
@@ -81,8 +102,8 @@ def health(response: Response):
 
 
 @app.post("/generate", response_model=GenerateResponse)
-def generate(req: GenerateRequest):
-    if "model" not in state or "tokenizer" not in state:
+async def generate(req: GenerateRequest):
+    if "model" not in state or "tokenizer" not in state or generation_slot is None:
         raise HTTPException(status_code=503, detail="Modelo no cargado.")
 
     system_prompt: str | None = None
@@ -111,14 +132,13 @@ def generate(req: GenerateRequest):
     if not history and not prompt:
         raise HTTPException(status_code=400, detail="Envía prompt o messages con un mensaje user.")
 
-    # `with generation_lock` esperaba indefinidamente. FastAPI ejecuta los
-    # endpoints síncronos en un pool de hilos, así que bajo carga se acumulaban
-    # peticiones bloqueadas en el lock, cada una reteniendo un hilo y una
-    # conexión, sin límite ni aviso: el cliente se quedaba colgado en lugar de
-    # recibir una respuesta. Con un tiempo máximo de espera, la petición que no
-    # entra a tiempo se rechaza y el cliente puede reintentar.
-    acquired = generation_lock.acquire(timeout=GENERATION_QUEUE_TIMEOUT_S)
-    if not acquired:
+    # El cronómetro empieza aquí, cuando la petición entra, y la espera ocurre
+    # en el bucle de eventos sin ocupar un hilo del pool.
+    try:
+        await asyncio.wait_for(
+            generation_slot.acquire(), timeout=GENERATION_QUEUE_TIMEOUT_S
+        )
+    except (asyncio.TimeoutError, TimeoutError):
         raise HTTPException(
             status_code=503,
             detail="El modelo está ocupado; inténtalo de nuevo.",
@@ -126,7 +146,9 @@ def generate(req: GenerateRequest):
         )
 
     try:
-        text = generate_text(
+        # Ya tiene turno: ahora sí se ocupa un hilo, y sólo uno.
+        text = await run_in_threadpool(
+            generate_text,
             state["model"],
             state["tokenizer"],
             # Se pasan los dos. Con `prompt if not history else None` un cliente
@@ -149,9 +171,9 @@ def generate(req: GenerateRequest):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         # En un `try/finally`: si `generate_text` lanza (OOM de CUDA es el caso
-        # habitual), el lock debe liberarse igualmente o el proceso queda
+        # habitual), el turno debe liberarse igualmente o el proceso queda
         # inservible y todas las peticiones siguientes agotan la espera.
-        generation_lock.release()
+        generation_slot.release()
 
     return GenerateResponse(
         text=text,

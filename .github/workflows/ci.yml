@@ -18,7 +18,10 @@ jobs:
           # pydantic: the request-size limits in api/schemas.py are plain model
           # validation, so they are testable without torch - but the models
           # themselves need pydantic at import time.
-          python -m pip install pyyaml pytest pydantic pyflakes
+          # fastapi + httpx: the admission-control tests drive /generate through
+          # TestClient with torch and the model loader stubbed out, so they run
+          # without the ML stack. Both are already runtime dependencies.
+          python -m pip install pyyaml pytest pydantic pyflakes fastapi httpx
       - name: Syntax compile
         run: |
           python -m py_compile src/*.py api/*.py

@@ -200,7 +200,7 @@ curl -i http://localhost:8000/health
 
 | Variable | Por defecto | Descripción |
 |----------|-------------|-------------|
-| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una. |
+| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
 
 ## Publicar adaptador en Hugging Face Hub
