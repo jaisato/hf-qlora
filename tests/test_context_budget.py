@@ -7,7 +7,12 @@ necesita el tokenizador. Estas pruebas usan uno de mentira para poder correr sin
 modelo ni GPU.
 """
 
-from src.chat import ContextBudgetExceeded, resolve_context_limit, trim_history_to_budget
+from src.chat import (
+    ContextBudgetExceeded,
+    advance_conversation,
+    resolve_context_limit,
+    trim_history_to_budget,
+)
 
 
 class FakeConfig:
@@ -122,3 +127,85 @@ class TestContextBudgetExceeded:
         text = str(exc)
         assert "3000" in text and "1500" in text and "4096" in text
         assert "4500" in text  # the sum that does not fit
+
+
+class TestAdvanceConversation:
+    """Orden de operaciones de un turno interactivo.
+
+    Los tres fallos que han aparecido en este bucle han sido de orden, no de
+    cálculo, así que la lógica vive en `advance_conversation` y se prueba aquí
+    con un `trim` y un `generate` de mentira.
+    """
+
+    @staticmethod
+    def _trim_to(limit):
+        """Recorta por caracteres, conservando siempre el último mensaje."""
+
+        def trim(messages):
+            kept = list(messages)
+            while len(kept) > 1 and tokens_for(kept) > limit:
+                kept.pop(0)
+            return kept
+
+        return trim
+
+    def test_appends_the_answer_and_keeps_the_conversation(self):
+        history = [
+            {"role": "user", "content": "hola"},
+            {"role": "assistant", "content": "buenas"},
+        ]
+        new_history, answer = advance_conversation(
+            history, "¿qué tal?", trim=self._trim_to(1000), generate=lambda msgs: "bien"
+        )
+
+        assert answer == "bien"
+        assert [m["content"] for m in new_history] == ["hola", "buenas", "¿qué tal?", "bien"]
+
+    def test_trims_before_generating_not_after(self):
+        """El recorte tiene que haber ocurrido ya cuando se genera.
+
+        Recortando después, la petición se envía sin comprobar y es la
+        generación la que falla.
+        """
+        seen = {}
+
+        def generate(msgs):
+            seen["messages"] = list(msgs)
+            return "ok"
+
+        history = [{"role": "user", "content": "a" * 100}]
+        advance_conversation(history, "b" * 10, trim=self._trim_to(50), generate=generate)
+
+        # El mensaje viejo se descartó ANTES de llegar a generate.
+        assert [m["content"] for m in seen["messages"]] == ["b" * 10]
+
+    def test_keeps_the_conversation_when_the_new_message_does_not_fit(self):
+        """Un mensaje demasiado grande no puede borrar la sesión.
+
+        El recorte ya habrá descartado los turnos previos intentando hacerle
+        sitio, así que quedarse con su resultado dejaría el historial vacío.
+        """
+        history = [
+            {"role": "user", "content": "pregunta"},
+            {"role": "assistant", "content": "respuesta"},
+        ]
+
+        def generate(msgs):
+            raise ContextBudgetExceeded(5000, 256, 4096)
+
+        new_history, answer = advance_conversation(
+            history, "x" * 10_000, trim=self._trim_to(50), generate=generate
+        )
+
+        assert answer is None
+        assert new_history == history
+
+    def test_does_not_mutate_the_history_it_was_given(self):
+        history = [{"role": "user", "content": "hola"}]
+        original = list(history)
+
+        advance_conversation(
+            history, "otra", trim=self._trim_to(1000), generate=lambda msgs: "ok"
+        )
+
+        assert history == original

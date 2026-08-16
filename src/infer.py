@@ -7,7 +7,7 @@ import torch
 from rich.console import Console
 
 from src.chat import (
-    ContextBudgetExceeded,
+    advance_conversation,
     build_chat_messages,
     resolve_context_limit,
     trim_history_to_budget,
@@ -154,45 +154,35 @@ def main():
             console.print("[dim]Conversación reiniciada.[/dim]")
             continue
 
-        history.append({"role": "user", "content": prompt})
-
-        # El recorte va ANTES de generar, no después. El historial completo se
-        # vuelve a tokenizar en cada turno, así que si se recorta al final, el
-        # turno siguiente se envía con lo que quedó del anterior más la pregunta
-        # nueva: basta con que eso se pase del límite para que generate_text
-        # lance ContextBudgetExceeded, y la excepción se lleva por delante la
-        # sesión entera en lugar de descartar los turnos viejos.
-        #
-        # Contar mensajes no sirve como tope: veinte turnos largos desbordan
-        # igual que cien cortos. Se mide con el tokenizador, dejando sitio para
-        # la respuesta.
-        history = trim_history_to_budget(
+        history, answer = advance_conversation(
             history,
-            lambda msgs: _prompt_tokens(tokenizer, msgs, system_prompt),
-            resolve_context_limit(model, tokenizer),
-            max_new_tokens,
-        )
-
-        try:
-            answer = generate_text(
+            prompt,
+            trim=lambda msgs: trim_history_to_budget(
+                msgs,
+                lambda m: _prompt_tokens(tokenizer, m, system_prompt),
+                resolve_context_limit(model, tokenizer),
+                max_new_tokens,
+            ),
+            generate=lambda msgs: generate_text(
                 model,
                 tokenizer,
                 system_prompt=system_prompt,
-                history=history,
+                history=msgs,
                 max_new_tokens=max_new_tokens,
                 temperature=temperature,
                 top_p=top_p,
                 repetition_penalty=repetition_penalty,
-            )
-        except ContextBudgetExceeded as exc:
-            # Sólo puede ocurrir si el propio mensaje ya no cabe: el recorte
-            # conserva siempre el último. Se avisa y se sigue, en vez de
-            # terminar la sesión.
-            console.print(f"\n[bold red]No cabe en el contexto:[/bold red] {exc}")
-            history.pop()
-            continue
+            ),
+        )
 
-        history.append({"role": "assistant", "content": answer})
+        if answer is None:
+            # El mensaje no cabía ni por sí solo. advance_conversation ha
+            # devuelto la conversación tal y como estaba.
+            console.print(
+                "\n[bold red]El mensaje no cabe en el contexto del modelo.[/bold red] "
+                "[dim]Se ha descartado; la conversación sigue intacta.[/dim]"
+            )
+            continue
 
         console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
 

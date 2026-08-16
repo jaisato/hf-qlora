@@ -52,6 +52,40 @@ def resolve_context_limit(model, tokenizer) -> int | None:
     return min(plausible) if plausible else None
 
 
+def advance_conversation(history: list[dict], prompt: str, trim, generate):
+    """Aplica un turno de conversación y devuelve `(historial_nuevo, respuesta)`.
+
+    Vive aquí, separada del bucle interactivo y sin dependencias, porque el orden
+    de las operaciones es justo donde han aparecido los fallos y así se puede
+    probar sin modelo:
+
+    - El recorte va **antes** de generar. Si se recorta después, el turno
+      siguiente se envía con lo que quedó del anterior más la pregunta nueva, y
+      basta con que eso se pase del límite para que la generación falle.
+    - Si el mensaje nuevo no cabe ni él solo, se vuelve al historial **anterior
+      al turno**. El recorte ya habrá descartado los mensajes previos intentando
+      hacerle sitio, así que quedarse con el resultado del recorte borraría la
+      conversación entera por un único mensaje demasiado grande.
+
+    `trim` y `generate` se inyectan: el primero necesita el tokenizador y el
+    segundo el modelo, y ninguno de los dos hace falta para comprobar el orden.
+
+    Returns:
+        `(historial, respuesta)`, o `(historial_previo, None)` si el mensaje no
+        cabía y se ha descartado.
+    """
+    previous = list(history)
+
+    candidate = trim(history + [{"role": "user", "content": prompt}])
+
+    try:
+        answer = generate(candidate)
+    except ContextBudgetExceeded:
+        return previous, None
+
+    return candidate + [{"role": "assistant", "content": answer}], answer
+
+
 def trim_history_to_budget(
     history: list[dict],
     prompt_tokens_for,
