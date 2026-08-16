@@ -150,11 +150,36 @@ curl -X POST http://localhost:8000/generate \
   -d '{"prompt":"Explica QLoRA en 5 líneas.","max_new_tokens":180}'
 ```
 
-Health check:
+Conversación con varios turnos — se envía el historial completo, así que el
+modelo tiene contexto para las preguntas de seguimiento:
 
 ```bash
-curl http://localhost:8000/health
+curl -X POST http://localhost:8000/generate \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[
+        {"role":"system","content":"Responde en español y de forma concisa."},
+        {"role":"user","content":"¿Qué es QLoRA?"},
+        {"role":"assistant","content":"Es fine-tuning con LoRA sobre un modelo cuantizado a 4 bits."},
+        {"role":"user","content":"¿Y cuánta VRAM necesito?"}
+      ]}'
 ```
+
+Límite de `MAX_MESSAGES` (50) mensajes por petición: el historial se tokeniza
+entero y se copia a la GPU en cada llamada.
+
+Health check — devuelve **503** mientras el modelo no está cargado, de modo que
+una sonda de readiness no dé por buena la instancia durante el arranque (que
+tarda: hay que descargar y cargar los pesos):
+
+```bash
+curl -i http://localhost:8000/health
+```
+
+### Variables de entorno de la API
+
+| Variable | Por defecto | Descripción |
+|----------|-------------|-------------|
+| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una. |
 
 ## Publicar adaptador en Hugging Face Hub
 

@@ -6,26 +6,32 @@ from pathlib import Path
 import torch
 from rich.console import Console
 
+from src.chat import build_chat_messages
 from src.config import load_config
 from src.model_loader import load_model_for_inference
 
 console = Console()
 
+# Mensajes que conserva el modo interactivo (usuario + asistente).
+MAX_INTERACTIVE_HISTORY = 20
+
 
 def generate_text(
     model,
     tokenizer,
-    prompt: str,
+    prompt: str | None = None,
     system_prompt: str | None = None,
     max_new_tokens: int = 256,
     temperature: float = 0.7,
     top_p: float = 0.9,
     repetition_penalty: float = 1.05,
+    history: list[dict] | None = None,
 ) -> str:
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
+    messages = build_chat_messages(
+        prompt=prompt,
+        system_prompt=system_prompt,
+        history=history,
+    )
 
     prompt_text = tokenizer.apply_chat_template(
         messages,
@@ -103,7 +109,13 @@ def main():
         console.print(answer)
         return
 
-    console.print("[bold]Modo interactivo. Ctrl+C para salir.[/bold]")
+    console.print("[bold]Modo interactivo. Ctrl+C para salir, /reset para empezar de cero.[/bold]")
+
+    # El modo interactivo trataba cada línea como una conversación nueva: el
+    # modelo no recordaba nada de lo anterior, así que "¿y eso por qué?" no
+    # tenía a qué referirse. Ahora se mantiene el historial de la sesión.
+    history: list[dict] = []
+
     while True:
         try:
             prompt = input("\nUsuario> ").strip()
@@ -112,16 +124,32 @@ def main():
             break
         if not prompt:
             continue
+        if prompt == "/reset":
+            history = []
+            console.print("[dim]Conversación reiniciada.[/dim]")
+            continue
+
+        history.append({"role": "user", "content": prompt})
+
         answer = generate_text(
             model,
             tokenizer,
-            prompt=prompt,
             system_prompt=system_prompt,
+            history=history,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
             top_p=top_p,
             repetition_penalty=repetition_penalty,
         )
+
+        history.append({"role": "assistant", "content": answer})
+
+        # El historial completo se vuelve a tokenizar en cada turno, así que sin
+        # un tope la sesión acaba desbordando la ventana de contexto. Se
+        # conservan los turnos más recientes.
+        if len(history) > MAX_INTERACTIVE_HISTORY:
+            history = history[-MAX_INTERACTIVE_HISTORY:]
+
         console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
 
 
