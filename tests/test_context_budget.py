@@ -72,10 +72,45 @@ class TestTrimHistoryToBudget:
             {"role": "user", "content": "c" * 10},
         ]
         # 90 tokens of history. With a limit of 60 reserving 10 for the answer,
-        # dropping the oldest turn leaves 50 + 10 = 60, which fits exactly.
+        # dropping the oldest turn leaves 50 + 10 = 60, which fits exactly - but
+        # that leaves the assistant reply "b" first, with the question it
+        # answers gone, so the realignment drops it too and only "c" survives.
         trimmed = trim_history_to_budget(history, tokens_for, 60, 10)
-        assert [m["content"][0] for m in trimmed] == ["b", "c"]
+        assert [m["content"][0] for m in trimmed] == ["c"]
         assert tokens_for(trimmed) + 10 <= 60
+
+    def test_never_leaves_the_conversation_starting_on_an_assistant_turn(self):
+        """Recortar por delante no puede dejar una respuesta sin su pregunta.
+
+        Las plantillas de chat de Llama 2 y Mistral exigen que los papeles
+        alternen empezando por `user` y lanzan si no; las que lo toleran le dan
+        al modelo una respuesta colgada como primer contexto.
+        """
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+            {"role": "assistant", "content": "d" * 10},
+        ]
+
+        trimmed = trim_history_to_budget(history, tokens_for, 60, 10)
+
+        assert trimmed[0]["role"] == "user"
+        assert tokens_for(trimmed) + 10 <= 60
+
+    def test_a_history_that_fits_is_returned_untouched(self):
+        """La realineación es sólo para lo que rompe el propio recorte.
+
+        Si no se ha descartado nada, el historial se entrega tal cual llegó: no
+        es esta función quien decide que un historial que cabe entero está mal
+        formado.
+        """
+        history = [
+            {"role": "assistant", "content": "b"},
+            {"role": "user", "content": "c"},
+        ]
+
+        assert trim_history_to_budget(history, tokens_for, 100, 10) == history
 
     def test_drops_as_many_turns_as_needed(self):
         history = [

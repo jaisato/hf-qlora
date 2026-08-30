@@ -105,6 +105,7 @@ def trim_history_to_budget(
         return history
 
     trimmed = list(history)
+    dropped = False
 
     while trimmed and prompt_tokens_for(trimmed) + max_new_tokens > limit:
         # Se conserva siempre el último mensaje: si ni siquiera ese cabe, el
@@ -112,6 +113,23 @@ def trim_history_to_budget(
         if len(trimmed) == 1:
             break
         trimmed.pop(0)
+        dropped = True
+
+    # Descartar mensajes de uno en uno por delante puede dejar la conversación
+    # empezando por un turno del asistente: una respuesta cuya pregunta ya no
+    # está. Las plantillas de chat de varios modelos (Llama 2, Mistral) exigen
+    # que los papeles alternen empezando por `user` y lanzan al aplicarlas; las
+    # que lo toleran -Qwen, el modelo por defecto de este repo- se lo tragan y
+    # le dan al modelo una respuesta colgada como primer contexto, que es la
+    # versión silenciosa del mismo problema.
+    #
+    # Sólo se realinea cuando el recorte ha quitado algo: si el historial cabía
+    # entero, se entrega tal cual llegó y no es esta función quien decide que
+    # está mal formado. Sólo elimina mensajes, así que no puede volver a
+    # pasarse del presupuesto.
+    if dropped:
+        while len(trimmed) > 1 and trimmed[0].get("role") != "user":
+            trimmed.pop(0)
 
     return trimmed
 
