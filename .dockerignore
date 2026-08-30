@@ -1,0 +1,39 @@
+# El Dockerfile hace `COPY . /workspace`, así que todo lo que esté aquí acaba
+# dentro de la imagen. Sin este fichero se copiaban tres cosas que no deben
+# estar ahí:
+#
+#   - `.env`, que lleva HF_TOKEN y WANDB_API_KEY. Está en .gitignore, pero eso
+#     sólo lo mantiene fuera del repositorio: en el disco existe, y de ahí
+#     pasaba a una capa de la imagen. Cualquiera que pueda ejecutar la imagen
+#     puede leerla, y `docker history` la conserva aunque después se borre.
+#   - `outputs/`, `wandb/` y las cachés: pesos, checkpoints y ficheros de datos.
+#     Son gigabytes que se envían al daemon en cada build y engordan la imagen
+#     sin aportar nada, cuando además docker-compose ya monta el proyecto en
+#     /workspace.
+#   - `.git`, con el historial completo.
+
+.env
+*.env
+!.env.example
+
+.git
+.github
+.gitignore
+
+outputs/
+wandb/
+data/*.arrow
+data/*.parquet
+.cache/
+.dvc/cache/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+*.log
+*.tmp
+.DS_Store

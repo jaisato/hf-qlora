@@ -9,8 +9,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    # TRANSFORMERS_CACHE está obsoleto desde transformers 4.36 y desaparece en
+    # la 5.x; requirements.txt pide >=4.51, así que sólo servía para emitir un
+    # FutureWarning en cada arranque. HF_HOME ya cubre esa ruta.
     HF_HOME=/root/.cache/huggingface \
-    TRANSFORMERS_CACHE=/root/.cache/huggingface/transformers \
     HF_DATASETS_CACHE=/root/.cache/huggingface/datasets \
     TOKENIZERS_PARALLELISM=false \
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True

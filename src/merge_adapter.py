@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import torch
 from peft import PeftModel
 from rich.console import Console
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM
 
 from src.config import load_config
-from src.model_loader import resolve_dtype
+from src.model_loader import load_tokenizer, resolve_dtype
 
 console = Console()
 
@@ -34,13 +35,21 @@ def main():
     if dtype is torch.float32 and torch.cuda.is_available():
         dtype = torch.float16
 
+    trust_remote_code = bool(model_cfg.get("trust_remote_code", False))
+
     console.print(f"Cargando modelo base: {base_model_id}")
-    tokenizer = AutoTokenizer.from_pretrained(base_model_id, token=None)
+    # `AutoTokenizer.from_pretrained(base_model_id, token=None)` era el único
+    # sitio del repositorio que no pasaba HF_TOKEN ni respetaba
+    # trust_remote_code: con un modelo base privado o restringido, entrenar
+    # funcionaba y fusionar fallaba con un 401 del Hub. `load_tokenizer` es la
+    # misma carga que usan el entrenamiento y la inferencia.
+    tokenizer = load_tokenizer(base_model_id, trust_remote_code=trust_remote_code)
     model = AutoModelForCausalLM.from_pretrained(
         base_model_id,
         torch_dtype=dtype,
         device_map=args.device_map if torch.cuda.is_available() else None,
-        trust_remote_code=bool(model_cfg.get("trust_remote_code", False)),
+        trust_remote_code=trust_remote_code,
+        token=os.getenv("HF_TOKEN") or None,
     )
 
     console.print(f"Cargando adaptador: {adapter_dir}")
