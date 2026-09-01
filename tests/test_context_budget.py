@@ -132,6 +132,32 @@ class TestTrimHistoryToBudget:
         assert trimmed[0]["role"] == "user"
         assert all(roles[0] == "user" for roles in seen if roles)
 
+    def test_a_lone_assistant_reply_is_not_kept_as_the_last_message(self):
+        """Conservar el último mensaje vale para un turno de `user`, no para una
+        respuesta suelta.
+
+        [user, assistant] con un presupuesto que obligue a quitar los dos
+        llegaba al callback como [assistant]: el guardia de "no te quedes sin
+        nada" preservaba justo el estado que rompe la plantilla. Una respuesta
+        cuya pregunta ya no está no sirve para enviarla, así que se descarta y
+        la lista queda vacía.
+        """
+        seen = []
+
+        def strict_tokens_for(messages):
+            seen.append([m["role"] for m in messages])
+            if messages and messages[0]["role"] != "user":
+                raise ValueError("Conversation roles must alternate user/assistant/...")
+            return tokens_for(messages)
+
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+        ]
+
+        assert trim_history_to_budget(history, strict_tokens_for, 30, 10) == []
+        assert all(roles[0] == "user" for roles in seen if roles)
+
     def test_a_history_that_fits_is_returned_untouched(self):
         """La realineación es sólo para lo que rompe el propio recorte.
 

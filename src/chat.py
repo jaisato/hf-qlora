@@ -107,9 +107,16 @@ def trim_history_to_budget(
     trimmed = list(history)
 
     while trimmed and prompt_tokens_for(trimmed) + max_new_tokens > limit:
-        # Se conserva siempre el último mensaje: si ni siquiera ese cabe, el
-        # recorte no puede arreglarlo y quien llame decidirá qué hacer.
-        if len(trimmed) == 1:
+        # Se conserva el último mensaje: si ni siquiera ese cabe, el recorte no
+        # puede arreglarlo y quien llame decidirá qué hacer.
+        #
+        # Pero sólo si es de `user`. Conservar una respuesta suelta del
+        # asistente no sirve para nada -es la contestación a una pregunta que ya
+        # no está- y vuelve a dejar la lista encabezada por un turno huérfano
+        # justo en la siguiente medición, que es lo que este bucle evita. Un
+        # historial [user, assistant] con un presupuesto que obligue a quitar
+        # los dos llegaba así al callback como [assistant].
+        if len(trimmed) == 1 and trimmed[0].get("role") == "user":
             break
 
         trimmed.pop(0)
@@ -140,8 +147,13 @@ def _drop_orphan_replies(trimmed: list[dict]) -> None:
     devuelve tal y como llegó: no es esta función quien decide que un historial
     que nadie ha tocado está mal formado. Y sólo elimina mensajes, de modo que
     no puede volver a pasarse del presupuesto.
+
+    Vacía la lista si hace falta: quedarse con la última respuesta suelta para
+    no devolver nada es justamente el estado que rompe la plantilla. Si no queda
+    ni un turno de `user`, no hay conversación que enviar y el bucle termina con
+    la lista vacía.
     """
-    while len(trimmed) > 1 and trimmed[0].get("role") != "user":
+    while trimmed and trimmed[0].get("role") != "user":
         trimmed.pop(0)
 
 
