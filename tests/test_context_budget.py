@@ -98,6 +98,40 @@ class TestTrimHistoryToBudget:
         assert trimmed[0]["role"] == "user"
         assert tokens_for(trimmed) + 10 <= 60
 
+    def test_the_measuring_callback_never_sees_an_orphaned_assistant_head(self):
+        """El realineado tiene que ocurrir dentro del bucle, no al salir.
+
+        `prompt_tokens_for` no es una función pura de conteo: en el CLI es
+        `_prompt_tokens()`, que aplica la plantilla de chat del modelo. Si el
+        realineado se hace sólo al final, la condición del bucle mide la lista
+        en el estado intermedio -encabezada por el asistente huérfano- y una
+        plantilla estricta lanza ahí, con lo que el arreglo no sirve justo
+        cuando hace falta recortar.
+
+        Este `strict_tokens_for` es esa plantilla: se niega a renderizar una
+        conversación que no empiece por `user`, igual que hacen Llama 2 y
+        Mistral.
+        """
+        seen = []
+
+        def strict_tokens_for(messages):
+            seen.append([m["role"] for m in messages])
+            if messages and messages[0]["role"] != "user":
+                raise ValueError("Conversation roles must alternate user/assistant/...")
+            return tokens_for(messages)
+
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+            {"role": "assistant", "content": "d" * 10},
+        ]
+
+        trimmed = trim_history_to_budget(history, strict_tokens_for, 60, 10)
+
+        assert trimmed[0]["role"] == "user"
+        assert all(roles[0] == "user" for roles in seen if roles)
+
     def test_a_history_that_fits_is_returned_untouched(self):
         """La realineación es sólo para lo que rompe el propio recorte.
 
