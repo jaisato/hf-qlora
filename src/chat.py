@@ -107,13 +107,54 @@ def trim_history_to_budget(
     trimmed = list(history)
 
     while trimmed and prompt_tokens_for(trimmed) + max_new_tokens > limit:
-        # Se conserva siempre el último mensaje: si ni siquiera ese cabe, el
-        # recorte no puede arreglarlo y quien llame decidirá qué hacer.
-        if len(trimmed) == 1:
+        # Se conserva el último mensaje: si ni siquiera ese cabe, el recorte no
+        # puede arreglarlo y quien llame decidirá qué hacer.
+        #
+        # Pero sólo si es de `user`. Conservar una respuesta suelta del
+        # asistente no sirve para nada -es la contestación a una pregunta que ya
+        # no está- y vuelve a dejar la lista encabezada por un turno huérfano
+        # justo en la siguiente medición, que es lo que este bucle evita. Un
+        # historial [user, assistant] con un presupuesto que obligue a quitar
+        # los dos llegaba así al callback como [assistant].
+        if len(trimmed) == 1 and trimmed[0].get("role") == "user":
             break
+
         trimmed.pop(0)
+        _drop_orphan_replies(trimmed)
 
     return trimmed
+
+
+def _drop_orphan_replies(trimmed: list[dict]) -> None:
+    """Descarta los turnos de cabecera que no sean de `user`, in situ.
+
+    Quitar mensajes de uno en uno por delante puede dejar la conversación
+    empezando por un turno del asistente: una respuesta cuya pregunta ya no
+    está. Las plantillas de chat de varios modelos (Llama 2, Mistral) exigen que
+    los papeles alternen empezando por `user` y lanzan al aplicarlas; las que lo
+    toleran -Qwen, el modelo por defecto de este repo- se lo tragan y le dan al
+    modelo una respuesta colgada como primer contexto, que es la versión
+    silenciosa del mismo problema.
+
+    Va **dentro** del bucle, justo después de cada descarte, y no al final: la
+    condición del bucle vuelve a llamar a `prompt_tokens_for`, que en el CLI es
+    `_prompt_tokens()` y aplica la plantilla de chat. Realineando sólo al salir,
+    la lista se medía en ese estado intermedio -encabezada por el asistente
+    huérfano- y una plantilla estricta lanzaba ahí mismo, con lo que el arreglo
+    no servía de nada precisamente cuando hacía falta recortar.
+
+    Sólo actúa después de un descarte, así que un historial que cabía entero se
+    devuelve tal y como llegó: no es esta función quien decide que un historial
+    que nadie ha tocado está mal formado. Y sólo elimina mensajes, de modo que
+    no puede volver a pasarse del presupuesto.
+
+    Vacía la lista si hace falta: quedarse con la última respuesta suelta para
+    no devolver nada es justamente el estado que rompe la plantilla. Si no queda
+    ni un turno de `user`, no hay conversación que enviar y el bucle termina con
+    la lista vacía.
+    """
+    while trimmed and trimmed[0].get("role") != "user":
+        trimmed.pop(0)
 
 
 def build_chat_messages(

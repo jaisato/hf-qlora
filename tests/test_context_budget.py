@@ -72,10 +72,105 @@ class TestTrimHistoryToBudget:
             {"role": "user", "content": "c" * 10},
         ]
         # 90 tokens of history. With a limit of 60 reserving 10 for the answer,
-        # dropping the oldest turn leaves 50 + 10 = 60, which fits exactly.
+        # dropping the oldest turn leaves 50 + 10 = 60, which fits exactly - but
+        # that leaves the assistant reply "b" first, with the question it
+        # answers gone, so the realignment drops it too and only "c" survives.
         trimmed = trim_history_to_budget(history, tokens_for, 60, 10)
-        assert [m["content"][0] for m in trimmed] == ["b", "c"]
+        assert [m["content"][0] for m in trimmed] == ["c"]
         assert tokens_for(trimmed) + 10 <= 60
+
+    def test_never_leaves_the_conversation_starting_on_an_assistant_turn(self):
+        """Recortar por delante no puede dejar una respuesta sin su pregunta.
+
+        Las plantillas de chat de Llama 2 y Mistral exigen que los papeles
+        alternen empezando por `user` y lanzan si no; las que lo toleran le dan
+        al modelo una respuesta colgada como primer contexto.
+        """
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+            {"role": "assistant", "content": "d" * 10},
+        ]
+
+        trimmed = trim_history_to_budget(history, tokens_for, 60, 10)
+
+        assert trimmed[0]["role"] == "user"
+        assert tokens_for(trimmed) + 10 <= 60
+
+    def test_the_measuring_callback_never_sees_an_orphaned_assistant_head(self):
+        """El realineado tiene que ocurrir dentro del bucle, no al salir.
+
+        `prompt_tokens_for` no es una función pura de conteo: en el CLI es
+        `_prompt_tokens()`, que aplica la plantilla de chat del modelo. Si el
+        realineado se hace sólo al final, la condición del bucle mide la lista
+        en el estado intermedio -encabezada por el asistente huérfano- y una
+        plantilla estricta lanza ahí, con lo que el arreglo no sirve justo
+        cuando hace falta recortar.
+
+        Este `strict_tokens_for` es esa plantilla: se niega a renderizar una
+        conversación que no empiece por `user`, igual que hacen Llama 2 y
+        Mistral.
+        """
+        seen = []
+
+        def strict_tokens_for(messages):
+            seen.append([m["role"] for m in messages])
+            if messages and messages[0]["role"] != "user":
+                raise ValueError("Conversation roles must alternate user/assistant/...")
+            return tokens_for(messages)
+
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+            {"role": "user", "content": "c" * 10},
+            {"role": "assistant", "content": "d" * 10},
+        ]
+
+        trimmed = trim_history_to_budget(history, strict_tokens_for, 60, 10)
+
+        assert trimmed[0]["role"] == "user"
+        assert all(roles[0] == "user" for roles in seen if roles)
+
+    def test_a_lone_assistant_reply_is_not_kept_as_the_last_message(self):
+        """Conservar el último mensaje vale para un turno de `user`, no para una
+        respuesta suelta.
+
+        [user, assistant] con un presupuesto que obligue a quitar los dos
+        llegaba al callback como [assistant]: el guardia de "no te quedes sin
+        nada" preservaba justo el estado que rompe la plantilla. Una respuesta
+        cuya pregunta ya no está no sirve para enviarla, así que se descarta y
+        la lista queda vacía.
+        """
+        seen = []
+
+        def strict_tokens_for(messages):
+            seen.append([m["role"] for m in messages])
+            if messages and messages[0]["role"] != "user":
+                raise ValueError("Conversation roles must alternate user/assistant/...")
+            return tokens_for(messages)
+
+        history = [
+            {"role": "user", "content": "a" * 40},
+            {"role": "assistant", "content": "b" * 40},
+        ]
+
+        assert trim_history_to_budget(history, strict_tokens_for, 30, 10) == []
+        assert all(roles[0] == "user" for roles in seen if roles)
+
+    def test_a_history_that_fits_is_returned_untouched(self):
+        """La realineación es sólo para lo que rompe el propio recorte.
+
+        Si no se ha descartado nada, el historial se entrega tal cual llegó: no
+        es esta función quien decide que un historial que cabe entero está mal
+        formado.
+        """
+        history = [
+            {"role": "assistant", "content": "b"},
+            {"role": "user", "content": "c"},
+        ]
+
+        assert trim_history_to_budget(history, tokens_for, 100, 10) == history
 
     def test_drops_as_many_turns_as_needed(self):
         history = [
