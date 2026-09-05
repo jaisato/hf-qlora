@@ -11,14 +11,14 @@ Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU N
 - Modelo por defecto: `Qwen/Qwen2.5-1.5B-Instruct`.
 - Perfil rápido: `Qwen/Qwen2.5-0.5B-Instruct`.
 - Perfil experimental: `Qwen/Qwen2.5-3B-Instruct`.
-- Docker GPU para WSL2 Ubuntu.
+- Docker GPU para WSL2 Ubuntu (imagen con usuario sin privilegios).
 - Dataset local JSONL de ejemplo.
 - Entrenamiento con W&B offline por defecto.
 - Publicación opcional a Hugging Face Hub usando `HF_TOKEN`.
-- API local FastAPI para inferencia.
+- API local FastAPI para inferencia, con carga del modelo en segundo plano y `/health` real.
 - Script CLI para chat/inferencia.
 - Script para mergear el adaptador LoRA.
-- CI básico de sintaxis/tests.
+- Dependencias fijadas (`requirements.lock`), `ruff`, `mypy`, `pytest` con cobertura y CI en GitHub Actions.
 
 ## Requisitos en Windows + WSL2
 
@@ -37,7 +37,7 @@ wsl --set-version Ubuntu 2
 wsl --set-default-version 2
 ```
 
-Instala Docker Desktop, activa:
+Instala Docker Desktop (con Docker Compose 2.24 o superior), activa:
 
 - Settings > General > Use WSL 2 based engine
 - Settings > Resources > WSL Integration > Ubuntu
@@ -63,14 +63,14 @@ Con 64 GB de RAM, el ejemplo reserva hasta 56 GB a WSL y 16 GB de swap. Ajusta s
 ## Primer arranque
 
 ```bash
-unzip hf-qlora-wsl2-docker-kit.zip
-cd hf-qlora-wsl2-docker-kit
+git clone https://github.com/jaisato/hf-qlora.git
+cd hf-qlora
 
 cp .env.example .env
 nano .env
 ```
 
-Pon tu token de Hugging Face en `.env`:
+El `.env` es opcional: sin él todo funciona salvo publicar en el Hub y usar W&B online. Si vas a publicar, pon tu token de Hugging Face:
 
 ```env
 HF_TOKEN=hf_xxx
@@ -78,7 +78,9 @@ HF_HUB_REPO_ID=tu_usuario/qwen15b-qlora-asus
 HF_HUB_PRIVATE=true
 ```
 
-El token necesita permisos de escritura si vas a publicar.
+El token necesita permisos de escritura si vas a publicar. Todas las variables están documentadas en `.env.example`.
+
+El contenedor corre con un usuario sin privilegios (UID/GID 1000 por defecto), así que `outputs/` y `wandb/` quedan con ese propietario en tu disco. Si tu usuario de WSL tiene otro UID (`id -u`), pásalo al build con `APP_UID`/`APP_GID` en `.env`.
 
 ## Build Docker
 
@@ -119,6 +121,8 @@ La salida queda en:
 ```text
 outputs/qwen15b_qlora_asus/final_adapter
 ```
+
+Junto al adaptador se escriben el tokenizador, `all_metrics.json` (en `output_dir`) y una model card generada desde `model_card_template.md`.
 
 ## Inferencia CLI después de entrenar
 
@@ -169,28 +173,37 @@ curl -X POST http://localhost:8000/generate \
       ]}'
 ```
 
+Los papeles tienen que alternar `user`/`assistant` empezando por `user` y la
+conversación tiene que terminar en un turno `user` (es al que responde el
+modelo); se admite un único `system`, al principio. Una conversación mal
+formada devuelve **422** con el mensaje que falla, en lugar del 500 que antes
+salía de la plantilla de chat. Enviar los turnos anteriores en `messages` y la
+pregunta nueva en `prompt` es válido: el prompt se añade después del historial.
+
 Dos límites acotan el coste de cada petición: `MAX_MESSAGES` (50) mensajes y
 `MAX_TOTAL_CHARS` (32.000) caracteres **sumando toda la conversación**, incluido
 `prompt`. El segundo es el que de verdad acota: 50 mensajes de 32.000 caracteres
 serían 1,6 millones, y el historial se tokeniza entero y se copia a la GPU en
-cada llamada. El tope total coincide con el que ya regía cuando sólo se enviaba
-un mensaje, de modo que admitir conversación no amplía lo que un cliente puede
-hacer gastar al servidor.
+cada llamada.
 
 Ese tope es una aproximación: un carácter no es un token -el ratio depende del
 alfabeto- y la plantilla de chat añade los suyos. La comprobación que de verdad
-protege la ventana de contexto se hace con el tokenizador delante, justo antes
-de copiar nada a la GPU, reservando sitio para `max_new_tokens`. Si no cabe, la
-API responde **422** diciendo cuántos tokens ocupa la conversación, cuántos se
-piden de respuesta y cuántos admite el modelo, en lugar de fallar dentro de
-`transformers` o agotar la memoria del dispositivo.
+protege la ventana de contexto se hace con el tokenizador delante, igual que en
+el CLI: si la conversación no cabe, la API **descarta los turnos más antiguos**
+hasta que quepa dejando sitio para `max_new_tokens`, y dice cuántos quitó en el
+campo `trimmed_messages` de la respuesta. El último mensaje nunca se descarta;
+si ni él solo cabe, la API responde **422** diciendo cuántos tokens ocupa,
+cuántos se piden de respuesta y cuántos admite el modelo.
 
-Enviar los turnos anteriores en `messages` y la pregunta nueva en `prompt` es
-válido: el prompt se añade después del historial.
+Si la GPU se queda sin memoria durante una petición, la API libera la caché de
+CUDA y responde **503** con `Retry-After`: es transitorio, no un fallo del
+servidor.
 
-Health check — devuelve **503** mientras el modelo no está cargado, de modo que
-una sonda de readiness no dé por buena la instancia durante el arranque (que
-tarda: hay que descargar y cargar los pesos):
+Health check — el modelo se carga en segundo plano, así que el servidor acepta
+conexiones en seguida y `/health` devuelve **503** (con `loading: true` y
+`Retry-After`) hasta que los pesos están cargados, **200** después, y 503 con el
+campo `error` si la carga falló. Una sonda de readiness no da por buena la
+instancia durante el arranque:
 
 ```bash
 curl -i http://localhost:8000/health
@@ -200,8 +213,16 @@ curl -i http://localhost:8000/health
 
 | Variable | Por defecto | Descripción |
 |----------|-------------|-------------|
+| `BASE_MODEL_ID` | `Qwen/Qwen2.5-1.5B-Instruct` | Modelo base. |
+| `ADAPTER_DIR_OR_REPO` | `outputs/qwen15b_qlora_asus/final_adapter` | Adaptador LoRA (carpeta o repo del Hub). `none` para servir sólo el modelo base. |
+| `API_USE_4BIT` | `true` | Cargar el modelo base en 4 bits. |
+| `TRUST_REMOTE_CODE` | `false` | Ejecutar el código del repo del modelo. Sólo para modelos que no están en transformers. |
+| `MIXED_PRECISION` | `auto` | `auto`, `bf16`, `fp16` o `fp32`. |
+| `ATTN_IMPLEMENTATION` | `sdpa` | Implementación de atención (`sdpa`, `eager`, `flash_attention_2`). |
 | `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
+
+Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
 
 ## Publicar adaptador en Hugging Face Hub
 
@@ -213,12 +234,18 @@ HF_HUB_REPO_ID=tu_usuario/qwen15b-qlora-asus
 HF_HUB_PRIVATE=true
 ```
 
-Entrena con push automático activando `hub.push_to_hub: true` en el YAML, o publica manualmente:
+Entrena con push automático activando `hub.push_to_hub: true` en el YAML (se comprueba **antes** de entrenar que existen `HF_TOKEN` y `HF_HUB_REPO_ID`), o publica manualmente:
 
 ```bash
 docker compose run --rm train python -m src.push_to_hub \
   --config configs/qwen15b_8gb.yaml
 ```
+
+Los dos caminos suben sólo la carpeta final del adaptador (con su model card) y
+excluyen lo que no debe salir de la máquina: `training_args.bin` (el pickle de
+los argumentos de entrenamiento), estados del optimizador y del scheduler,
+estados aleatorios y checkpoints intermedios. La visibilidad del repo se aplica
+también cuando ya existía (`HF_HUB_PRIVATE` o `--private true|false`).
 
 ## Mergear adaptador LoRA con el modelo base
 
@@ -230,7 +257,12 @@ docker compose run --rm train python -m src.merge_adapter \
   --output-dir outputs/qwen15b_qlora_asus/merged
 ```
 
-En 1.5B debería caber en 8 GB. En 3B puede requerir bajar carga o usar CPU/RAM.
+Opciones: `--adapter-dir` (carpeta local o repo del Hub; por defecto
+`training.final_adapter_dir`), `--device-map auto|cpu|cuda` y `--max-shard-size`
+(por defecto `2GB`). El resultado incluye el tokenizador y una model card
+(`model_card_merged_template.md`).
+
+En 1.5B debería caber en 8 GB. En 3B puede requerir `--device-map cpu` (se fusiona en RAM).
 
 ## Tu propio dataset
 
@@ -260,6 +292,10 @@ o conversación:
 {"messages":[{"role":"user","content":"Hola"},{"role":"assistant","content":"Hola, ¿en qué ayudo?"}]}
 ```
 
+Si sólo tienes un fichero, `dataset.eval_ratio: 0.1` reserva esa fracción del
+train como evaluación. Un `eval_file` que no existe es un error, no un aviso.
+Más detalles y los errores que se detectan en `docs/DATASET_FORMAT.md`.
+
 ## Ajustes para 8 GB VRAM
 
 El perfil recomendado usa:
@@ -283,24 +319,77 @@ Si hay OOM:
 ## Comandos útiles
 
 ```bash
-make build
-make gpu
-make smoke
-make train
-make api
+make build      # docker compose build
+make gpu        # valida la GPU dentro del contenedor
+make smoke      # entrenamiento de humo (0.5B)
+make train      # entrenamiento con CONFIG (por defecto configs/qwen15b_8gb.yaml)
+make api        # levanta la API
+make shell      # bash dentro del contenedor con GPU
 make chat PROMPT="¿Qué aprendiste del dataset?"
-make push
+make push       # publica el adaptador en el Hub
+make merge      # fusiona adaptador y modelo base
+make clean      # borra outputs/, wandb/ y cachés
 ```
+
+## Desarrollo y calidad
+
+Los tests, el lint y el typecheck corren por defecto **dentro del contenedor**
+(servicio `tools`, sin GPU), así que no necesitas Python en el host:
+
+```bash
+make test        # pytest con cobertura (mínimo 80 %)
+make lint        # ruff check + ruff format --check
+make format      # ruff format + ruff check --fix
+make typecheck   # mypy src api
+make check       # lint + typecheck + test
+make lock        # regenera requirements.lock (uv pip compile)
+make audit       # pip-audit del lock y del entorno
+make lint-docker # hadolint sobre el Dockerfile (necesita hadolint en el host)
+```
+
+Para usar un entorno local en vez del contenedor, instala las dependencias de
+desarrollo (ligeras: sin torch ni la pila de ML, que los tests sustituyen por
+dobles) y vacía `RUNNER`:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+make test RUNNER=
+```
+
+### Dependencias
+
+| Fichero | Qué es |
+|---------|--------|
+| `requirements.txt` | Dependencias de ejecución con cotas (`transformers<5`, `trl<1`, ...). |
+| `requirements.lock` | Resolución exacta de las anteriores para Python 3.10/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
+| `requirements-torch.txt` | Versión de torch. Se instala aparte con el wheel de la plataforma (cu128 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
+| `requirements-dev.txt` | Herramientas (pytest, ruff, mypy, pip-audit, uv) y las dependencias ligeras que importan los tests. |
+
+Para actualizar dependencias: edita las cotas en `requirements.txt`, ejecuta `make lock` y revisa el diff de `requirements.lock`.
+
+### CI
+
+`.github/workflows/ci.yml` ejecuta en cada push y pull request:
+
+- **lint**: `ruff check`, `ruff format --check`, `mypy src api`, `hadolint` sobre el Dockerfile y `actionlint` sobre los workflows.
+- **test**: la suite ligera con cobertura mínima del 80 % en Python 3.10, 3.11 y 3.12.
+- **audit**: `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (los avisos aceptados, con su motivo, están en `scripts/audit.sh`).
+- **heavy-cpu**: instala torch CPU y la pila real (trl, transformers, peft, datasets) desde el lock y ejecuta `tests/heavy`, que construye el `SFTConfig` real con los argumentos de `src/train.py`, normaliza `data/*.jsonl` con `datasets` y recorre carga, generación y fusión con un modelo diminuto. Es el único sitio que puede detectar un argumento que trl no acepta.
+
+No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Dockerfile se valida con hadolint.
 
 ## Estructura
 
 ```text
 .
 ├── api/
-│   └── app.py
+│   ├── app.py                 FastAPI: /health y /generate
+│   └── schemas.py             Modelos de petición/respuesta y lectura del entorno
 ├── configs/
 │   ├── qwen05b_smoke.yaml
 │   ├── qwen15b_8gb.yaml
+│   ├── qwen15b_ultrachat.yaml
 │   └── qwen3b_8gb_experimental.yaml
 ├── data/
 │   ├── train.jsonl
@@ -308,15 +397,32 @@ make push
 ├── docs/
 │   ├── DATASET_FORMAT.md
 │   └── TROUBLESHOOTING.md
-├── scripts/
+├── scripts/                   wrappers de docker compose, lock.sh, audit.sh
 ├── src/
-├── tests/
+│   ├── train.py               entrenamiento SFT + publicación
+│   ├── infer.py               CLI de inferencia/chat
+│   ├── merge_adapter.py       fusión adaptador + base
+│   ├── push_to_hub.py         publicación manual
+│   ├── hub.py                 subida al Hub con lista de exclusión
+│   ├── model_card.py          model cards desde las plantillas
+│   ├── model_loader.py, data_utils.py, chat.py, config.py, oom.py, check_gpu.py
+├── tests/                     suite ligera (sin torch) y tests/heavy (pila real, CI)
+├── model_card_template.md     plantilla de la card del adaptador
+├── model_card_merged_template.md
 ├── Dockerfile
 ├── docker-compose.yml
 ├── Makefile
+├── pyproject.toml             configuración de ruff, mypy, pytest y coverage
+├── requirements*.txt, requirements.lock
 └── .env.example
 ```
 
+## Migración desde versiones anteriores
+
+- Las cachés de modelos viven ahora en volúmenes nuevos (`hf_home`, `torch_home`) porque el contenedor ya no corre como root y no podría escribir en los antiguos. Los volúmenes `hf_cache`/`torch_cache` se pueden borrar con `docker volume rm hf-qlora-wsl2_hf_cache hf-qlora-wsl2_torch_cache`.
+- Si tu `.env` tenía `HF_HOME`, `TRANSFORMERS_CACHE` o `HF_DATASETS_CACHE`, quítalos: los fija el Dockerfile para el usuario del contenedor.
+- `hub.push_to_hub: true` exige `HF_TOKEN` y `HF_HUB_REPO_ID` antes de empezar a entrenar.
+
 ## Seguridad
 
-No subas `.env` a Git. `HF_TOKEN` nunca debe quedar en commits, issues, notebooks ni capturas.
+No subas `.env` a Git. `HF_TOKEN` nunca debe quedar en commits, issues, notebooks ni capturas. El token tampoco se pasa a `SFTConfig`: así no acaba dentro de `training_args.bin`, que además nunca se sube al Hub.

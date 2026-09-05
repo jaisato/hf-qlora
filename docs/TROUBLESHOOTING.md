@@ -22,6 +22,22 @@ Revisa Docker Desktop:
 - Resources > WSL Integration > Ubuntu
 - Linux containers, no Windows containers
 
+## `docker compose` se queja de `env_file` o de `gpus`
+
+Hace falta Docker Compose 2.24 o superior (sintaxis larga de `env_file` con `required: false`). Actualiza Docker Desktop.
+
+## Permission denied en `outputs/`, `wandb/` o la caché de modelos
+
+El contenedor corre con un usuario sin privilegios (UID/GID 1000 por defecto). Si tu usuario de WSL tiene otro UID (`id -u`), reconstruye con el tuyo:
+
+```bash
+echo "APP_UID=$(id -u)" >> .env
+echo "APP_GID=$(id -g)" >> .env
+docker compose build
+```
+
+Si vienes de una versión anterior (contenedor como root), las carpetas `outputs/` y `wandb/` pueden ser de root: `sudo chown -R $(id -u):$(id -g) outputs wandb`. Las cachés usan volúmenes nuevos (`hf_home`, `torch_home`); los antiguos se pueden borrar con `docker volume rm hf-qlora-wsl2_hf_cache hf-qlora-wsl2_torch_cache`.
+
 ## CUDA out of memory
 
 Edita el YAML:
@@ -48,6 +64,8 @@ También puedes usar:
 docker compose run --rm train python -m src.train --config configs/qwen05b_smoke.yaml
 ```
 
+En la API, un OOM durante una petición devuelve `503` con `Retry-After` y libera la caché de CUDA; reduce `max_new_tokens` o el historial.
+
 ## bitsandbytes falla
 
 Este kit está pensado para Linux/WSL2 con NVIDIA. Comprueba:
@@ -73,6 +91,25 @@ docker compose build --no-cache
 - Reduce logging/eval si el dataset es pequeño.
 - Revisa que no estás en CPU.
 
+## El entrenamiento falla antes de empezar
+
+- `No existe dataset.eval_file`: el YAML apunta a un fichero de evaluación que no existe. Quítalo o usa `dataset.eval_ratio`.
+- `hub.push_to_hub está activo pero ... no está definido`: publicar exige `HF_TOKEN` y `HF_HUB_REPO_ID` en `.env`; se comprueba antes de entrenar para no descubrirlo al cabo de horas.
+- `ValueError` al preparar el dataset: alguna fila no tiene pregunta o respuesta; ver `docs/DATASET_FORMAT.md`.
+
+## La API responde 503
+
+- `{"loading": true}` en `/health`: el modelo aún se está cargando (descarga + carga de pesos). Espera; `Retry-After` indica cuánto.
+- `{"error": "..."}` en `/health`: la carga falló; el mensaje dice por qué (ruta del adaptador inexistente, token sin permisos...). Corrige y reinicia el servicio.
+- `El modelo está ocupado`: sólo se genera de una en una y la cola superó `GENERATION_QUEUE_TIMEOUT_S`.
+- `Sin memoria en el dispositivo`: OOM en la GPU; reduce `max_new_tokens` o el historial.
+
+## La API responde 422
+
+- Los papeles de `messages` no alternan `user`/`assistant` empezando por `user`, hay más de un `system` o la conversación no termina en `user`. El detalle indica la posición del mensaje que falla.
+- La conversación no cabe en la ventana del modelo ni recortando: el detalle dice cuántos tokens ocupa, cuántos se piden y cuántos admite el modelo.
+- Un valor fuera de rango (`temperature`, `top_p`, `max_new_tokens`, tamaño total).
+
 ## Error de token Hugging Face
 
 Configura `.env`:
@@ -84,6 +121,18 @@ HF_HUB_PRIVATE=true
 ```
 
 Para publicar necesitas token con permiso de escritura.
+
+## `make test` sin Docker
+
+`make test` ejecuta la suite dentro del contenedor. Para correrla en el host:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+make test RUNNER=
+```
+
+No hace falta torch: la suite ligera lo sustituye por dobles. Los tests contra la pila real están en `tests/heavy` y los ejecuta CI.
 
 ## El modelo no responde con el estilo esperado
 
