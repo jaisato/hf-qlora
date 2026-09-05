@@ -1,21 +1,26 @@
-# Torch se instala en Dockerfile con el wheel CUDA apropiado.
-transformers>=4.51.0,<5.0.0
+# Dependencias de ejecución (entrenamiento, inferencia y API).
+#
+# torch NO va aquí: se instala aparte con el wheel adecuado a la plataforma
+# (Dockerfile: índice cu128; CI heavy-cpu: índice cpu). Su versión se fija en
+# `requirements-torch.txt`, que el lock usa como restricción.
+#
+# Las cotas superiores excluyen las ramas mayores que aún no se han verificado
+# con este código (transformers 5.x, trl 1.x, huggingface_hub 1.x). El fichero
+# reproducible es `requirements.lock`, que se genera con `make lock`.
+transformers>=4.56.2,<5.0.0
 datasets>=3.6.0,<5.0.0
 accelerate>=1.7.0,<2.0.0
 peft>=0.15.0,<1.0.0
-trl>=0.19.0,<1.0.0
-bitsandbytes>=0.45.0
-huggingface_hub>=0.31.0,<1.0.0
-safetensors>=0.5.0
-tokenizers>=0.21.0
-sentencepiece>=0.2.0
-protobuf>=5.27.0
-pyyaml>=6.0.2
-fastapi>=0.115.0
-uvicorn[standard]>=0.34.0
-pydantic>=2.10.0
-wandb>=0.19.0
-rich>=13.9.0
-typer>=0.15.0
-pytest>=8.3.0
-httpx>=0.28.0
+trl>=0.20.0,<1.0.0
+bitsandbytes>=0.45.0,<1.0.0
+huggingface_hub>=0.34.0,<1.0.0
+safetensors>=0.5.0,<1.0.0
+tokenizers>=0.21.0,<1.0.0
+sentencepiece>=0.2.0,<1.0.0
+protobuf>=5.27.0,<8.0.0
+pyyaml>=6.0.2,<7.0.0
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.34.0,<1.0.0
+pydantic>=2.10.0,<3.0.0
+wandb>=0.19.0,<1.0.0
+rich>=13.9.0,<16.0.0

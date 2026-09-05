@@ -1,0 +1,21 @@
+# Herramientas de desarrollo y las dependencias ligeras que importan los tests.
+#
+# A propósito NO incluye `-r requirements.txt`: la suite de tests sustituye
+# torch, transformers, peft, trl y datasets por dobles (ver tests/conftest.py),
+# así que se puede ejecutar -y CI la ejecuta- sin instalar la pila de ML. Lo que
+# sí necesita son los paquetes ligeros que el código importa de verdad.
+pytest>=8.3.0,<10.0.0
+pytest-cov>=5.0.0,<8.0.0
+ruff>=0.6.0,<1.0.0
+mypy>=1.10.0,<3.0.0
+types-PyYAML>=6.0.12,<7.0.0
+pip-audit>=2.7.0,<3.0.0
+uv>=0.5.0,<1.0.0
+
+# Dependencias de ejecución ligeras que los tests importan sin dobles.
+pyyaml>=6.0.2,<7.0.0
+pydantic>=2.10.0,<3.0.0
+fastapi>=0.115.0,<1.0.0
+httpx>=0.28.0,<1.0.0
+huggingface_hub>=0.34.0,<1.0.0
+rich>=13.9.0,<16.0.0

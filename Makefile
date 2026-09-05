@@ -1,7 +1,12 @@
-.PHONY: build gpu smoke train api shell chat push merge test clean
+.PHONY: build gpu smoke train api shell chat push merge test lint lint-docker format typecheck check lock audit clean
 
 CONFIG ?= configs/qwen15b_8gb.yaml
 PROMPT ?= "Explica en español qué es LoRA y para qué sirve."
+
+# Dónde se ejecutan test/lint/typecheck/lock: por defecto dentro del contenedor
+# (servicio `tools`, sin GPU). Para usar un entorno local con
+# requirements-dev.txt instalado: `make test RUNNER=`
+RUNNER ?= docker compose run --rm --no-deps tools
 
 build:
 	docker compose build
@@ -31,7 +36,30 @@ merge:
 	docker compose run --rm train python -m src.merge_adapter --config $(CONFIG)
 
 test:
-	python -m pytest -q
+	$(RUNNER) python -m pytest -q --cov=src --cov=api --cov-report=term-missing --cov-fail-under=80
+
+lint:
+	$(RUNNER) ruff check .
+	$(RUNNER) ruff format --check .
+
+lint-docker:
+	hadolint Dockerfile
+
+format:
+	$(RUNNER) ruff format .
+	$(RUNNER) ruff check --fix .
+
+typecheck:
+	$(RUNNER) mypy src api
+
+check: lint typecheck test
+
+lock:
+	$(RUNNER) ./scripts/lock.sh
+
+audit:
+	$(RUNNER) ./scripts/audit.sh
 
 clean:
-	rm -rf outputs wandb .pytest_cache __pycache__
+	rm -rf outputs wandb .pytest_cache .ruff_cache .mypy_cache .coverage coverage.xml htmlcov
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

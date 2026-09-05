@@ -1,3 +1,4 @@
+# Requiere Docker Compose >= 2.24 (sintaxis larga de env_file).
 name: hf-qlora-wsl2
 
 x-common: &common
@@ -5,16 +6,23 @@ x-common: &common
   build:
     context: .
     args:
+      # Debe coincidir con requirements-torch.txt.
       TORCH_VERSION: "2.7.0"
       PYTORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu128"
+      APP_UID: ${APP_UID:-1000}
+      APP_GID: ${APP_GID:-1000}
   env_file:
-    - .env
+    # Opcional: sin .env el kit arranca igual (sin publicar ni usar W&B online).
+    - path: .env
+      required: false
   working_dir: /workspace
   volumes:
     - .:/workspace
-    - hf_cache:/root/.cache/huggingface
-    - torch_cache:/root/.cache/torch
-    - wandb_runs:/workspace/wandb
+    # Las cachés viven en el home del usuario sin privilegios de la imagen.
+    # Nombres nuevos a propósito: los volúmenes antiguos (hf_cache, torch_cache)
+    # se crearon como root y el usuario `app` no podría escribir en ellos.
+    - hf_home:/home/app/.cache/huggingface
+    - torch_home:/home/app/.cache/torch
   ipc: host
   shm_size: "8gb"
   stdin_open: true
@@ -36,6 +44,11 @@ services:
     gpus: all
     command: bash
 
+  # Sin GPU: tests, lint y typecheck (`make test`, `make lint`, `make typecheck`).
+  tools:
+    <<: *common
+    command: bash
+
   api:
     <<: *common
     gpus: all
@@ -46,8 +59,16 @@ services:
       ADAPTER_DIR_OR_REPO: ${ADAPTER_DIR_OR_REPO:-outputs/qwen15b_qlora_asus/final_adapter}
       API_USE_4BIT: ${API_USE_4BIT:-true}
     command: uvicorn api.app:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    healthcheck:
+      # /health responde 503 mientras el modelo carga y 200 cuando está listo.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Descargar y cargar los pesos tarda; no cuenta como fallo.
+      start_period: 10m
 
 volumes:
-  hf_cache:
-  torch_cache:
-  wandb_runs:
+  hf_home:
+  torch_home:

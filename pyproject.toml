@@ -1,0 +1,81 @@
+# Sólo configuración de herramientas: el proyecto se instala con
+# requirements*.txt (ver README), no como paquete.
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["outputs", "wandb"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle
+  "F",   # pyflakes
+  "W",   # pycodestyle warnings
+  "I",   # isort
+  "UP",  # pyupgrade
+  "B",   # bugbear
+  "C4",  # comprehensions
+  "SIM", # simplify
+  "RUF", # ruff-specific
+]
+ignore = [
+  # Los argumentos de FastAPI (`Depends`, `Query`) se llaman en defaults por diseño.
+  "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Los tests instalan dobles en sys.modules antes de importar el módulo probado.
+"tests/**" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src", "api"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src", "api"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unused_configs = true
+strict_equality = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+# La pila de ML no está instalada en el entorno de análisis (ni hace falta:
+# los tests la sustituyen por dobles). Sus símbolos se tratan como Any.
+module = [
+  "torch",
+  "torch.*",
+  "transformers",
+  "peft",
+  "trl",
+  "datasets",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Hace importable `src`/`api` tanto con `pytest` como con `python -m pytest`.
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+  "heavy: necesita la pila de ML real (trl, transformers, peft, datasets); se salta si no está instalada.",
+]
+filterwarnings = [
+  "error::pytest.PytestUnraisableExceptionWarning",
+]
+
+[tool.coverage.run]
+source = ["src", "api"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+fail_under = 80
+exclude_also = [
+  "if __name__ == .__main__.:",
+]
