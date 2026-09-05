@@ -60,9 +60,7 @@ def test_accepts_an_ordinary_multi_turn_conversation():
 
 def test_message_count_is_still_capped():
     with pytest.raises(ValidationError):
-        GenerateRequest(
-            messages=[{"role": "user", "content": "x"} for _ in range(MAX_MESSAGES + 1)]
-        )
+        GenerateRequest(messages=[{"role": "user", "content": "x"} for _ in range(MAX_MESSAGES + 1)])
 
 
 def test_max_new_tokens_stays_bounded():

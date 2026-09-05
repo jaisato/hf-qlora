@@ -4,52 +4,31 @@ Sólo se genera de una en una. Lo que se comprueba aquí es que la espera está
 acotada por GENERATION_QUEUE_TIMEOUT_S **desde que la petición entra**, y no
 sólo desde que consigue un hilo del pool: el fallo original era que una petición
 podía esperar un hilo indefinidamente antes de llegar siquiera al cronómetro.
+
+La pila de ML se sustituye por dobles (fixtures `ml_stubs`/`app_module`/`client`
+de conftest.py, instalados con monkeypatch y retirados al acabar cada test): lo
+que se prueba es el control de admisión, no la inferencia.
 """
 
-import sys
 import threading
 import time
-import types
 
 import pytest
 
-# api/app.py importa torch y el cargador del modelo al arrancar. Aquí no hay
-# GPU ni pila de ML, así que se sustituyen por dobles antes de importarlo: lo
-# que se prueba es el control de admisión, no la inferencia.
-torch_stub = types.ModuleType("torch")
-torch_stub.cuda = types.SimpleNamespace(
-    is_available=lambda: False,
-    get_device_name=lambda i: None,
-    empty_cache=lambda: None,
-)
-sys.modules.setdefault("torch", torch_stub)
-
-loader_stub = types.ModuleType("src.model_loader")
-loader_stub.load_model_for_inference = lambda **kw: ("model", "tokenizer")
-sys.modules.setdefault("src.model_loader", loader_stub)
-
-infer_stub = types.ModuleType("src.infer")
-infer_stub.generate_text = lambda *a, **kw: "respuesta"
-sys.modules.setdefault("src.infer", infer_stub)
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-import api.app as app_module  # noqa: E402
-
 
 @pytest.fixture
-def client():
-    with TestClient(app_module.app) as c:
-        yield c
+def quick_generate(app_module, monkeypatch):
+    """La inferencia no importa aquí: se sustituye por una respuesta fija."""
+    monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: "respuesta")
 
 
-def test_serves_a_simple_request(client):
+def test_serves_a_simple_request(client, quick_generate):
     r = client.post("/generate", json={"prompt": "hola"})
     assert r.status_code == 200, r.text
     assert r.json()["text"] == "respuesta"
 
 
-def test_only_one_generation_runs_at_a_time(client, monkeypatch):
+def test_only_one_generation_runs_at_a_time(client, app_module, monkeypatch):
     """El turno es exclusivo: nunca hay dos generaciones solapadas."""
     concurrent = {"now": 0, "peak": 0}
     lock = threading.Lock()
@@ -80,12 +59,10 @@ def test_only_one_generation_runs_at_a_time(client, monkeypatch):
     assert concurrent["peak"] == 1
 
 
-def test_rejects_with_503_when_the_wait_exceeds_the_timeout(client, monkeypatch):
+def test_rejects_with_503_when_the_wait_exceeds_the_timeout(client, app_module, monkeypatch):
     """Pasado el tope, la petición se rechaza en vez de quedarse colgada."""
     monkeypatch.setattr(app_module, "GENERATION_QUEUE_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(
-        app_module, "generate_text", lambda *a, **kw: (time.sleep(0.6), "respuesta")[1]
-    )
+    monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: (time.sleep(0.6), "respuesta")[1])
 
     codes = []
 
@@ -103,7 +80,7 @@ def test_rejects_with_503_when_the_wait_exceeds_the_timeout(client, monkeypatch)
     assert 503 in codes
 
 
-def test_the_slot_is_released_when_generation_raises(client, monkeypatch):
+def test_the_slot_is_released_when_generation_raises(client, app_module, monkeypatch):
     """Un fallo de generación no puede dejar el turno tomado para siempre."""
 
     def boom(*a, **kw):

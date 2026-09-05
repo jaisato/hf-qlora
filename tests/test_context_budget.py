@@ -288,9 +288,7 @@ class TestAdvanceConversation:
         def generate(msgs):
             raise ContextBudgetExceeded(5000, 256, 4096)
 
-        new_history, answer = advance_conversation(
-            history, "x" * 10_000, trim=self._trim_to(50), generate=generate
-        )
+        new_history, answer = advance_conversation(history, "x" * 10_000, trim=self._trim_to(50), generate=generate)
 
         assert answer is None
         assert new_history == history
@@ -299,8 +297,6 @@ class TestAdvanceConversation:
         history = [{"role": "user", "content": "hola"}]
         original = list(history)
 
-        advance_conversation(
-            history, "otra", trim=self._trim_to(1000), generate=lambda msgs: "ok"
-        )
+        advance_conversation(history, "otra", trim=self._trim_to(1000), generate=lambda msgs: "ok")
 
         assert history == original
