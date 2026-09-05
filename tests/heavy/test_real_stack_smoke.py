@@ -1,0 +1,229 @@
+"""Smoke tests contra la pila de ML real (trl, transformers, peft, datasets) en CPU.
+
+La suite ligera sustituye estas librerías por dobles, así que no puede detectar
+un argumento que `SFTConfig` no acepta -exactamente el fallo que impedía
+arrancar el entrenamiento-. Estos tests construyen los objetos reales con los
+argumentos reales del código y recorren carga, generación y fusión con un
+modelo diminuto creado al vuelo (sin red).
+
+Se saltan si la pila no está instalada, salvo con REQUIRE_HEAVY_DEPS=1 (el job
+`heavy-cpu` de CI), donde faltar es un fallo.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.heavy
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _import_or_skip(name: str):
+    if os.environ.get("REQUIRE_HEAVY_DEPS") == "1":
+        return importlib.import_module(name)
+    return pytest.importorskip(name)
+
+
+torch = _import_or_skip("torch")
+transformers = _import_or_skip("transformers")
+trl = _import_or_skip("trl")
+peft = _import_or_skip("peft")
+datasets = _import_or_skip("datasets")
+
+from src.config import load_config
+from src.data_utils import prepare_dataset_for_sft
+from src.infer import generate_text
+from src.model_loader import _from_pretrained_with_fallback, load_base_model, load_model_for_inference, load_tokenizer
+from src.train import build_peft_config, build_sft_config_kwargs, load_train_eval_datasets
+
+CONFIGS = sorted((REPO_ROOT / "configs").glob("*.yaml"))
+
+
+class TestSftConfig:
+    @pytest.mark.parametrize("config_path", CONFIGS, ids=lambda p: p.name)
+    def test_accepts_the_kwargs_built_from_every_shipped_config(self, config_path, tmp_path):
+        cfg = load_config(config_path)
+        kwargs = build_sft_config_kwargs(
+            cfg,
+            output_dir=str(tmp_path / "out"),
+            seed=42,
+            bf16=False,
+            fp16=False,
+            tf32=False,
+            eval_strategy="steps",
+            report_to="none",
+        )
+
+        args = trl.SFTConfig(**kwargs)
+
+        assert args.max_length == cfg["training"]["max_length"]
+        assert args.completion_only_loss is True
+        assert args.push_to_hub is False
+        assert args.hub_token is None
+        assert args.eval_strategy == "steps"
+        assert not hasattr(args, "use_cache")
+
+    def test_use_cache_is_rejected_by_the_real_sft_config(self, tmp_path):
+        """El argumento que impedía arrancar: ni SFTConfig ni TrainingArguments lo tienen."""
+        with pytest.raises(TypeError):
+            trl.SFTConfig(output_dir=str(tmp_path), use_cache=False)
+
+
+class TestDatasets:
+    @pytest.mark.parametrize("data_file", ["data/train.jsonl", "data/eval.jsonl"])
+    def test_prepare_dataset_for_sft_on_the_sample_data(self, data_file):
+        is_conversational = importlib.import_module("trl.data_utils").is_conversational
+        dataset = datasets.load_dataset("json", data_files=str(REPO_ROOT / data_file), split="train")
+        prepared = prepare_dataset_for_sft(dataset, system_prompt="Sistema", num_proc=1)
+
+        assert set(prepared.column_names) == {"prompt", "completion"}
+        assert len(prepared) == len(dataset)
+        for row in prepared:
+            assert is_conversational(row)
+            assert row["prompt"][0] == {"role": "system", "content": "Sistema"}
+            assert row["completion"][0]["role"] == "assistant"
+
+    def test_load_train_eval_datasets_with_eval_ratio(self):
+        cfg = {"seed": 1, "dataset": {"train_file": str(REPO_ROOT / "data" / "train.jsonl"), "eval_ratio": 0.25}}
+        train, evaluation = load_train_eval_datasets(cfg)
+        assert evaluation is not None
+        assert len(train) + len(evaluation) == 16
+        assert len(evaluation) == 4
+
+
+class TestPeft:
+    def test_lora_config_accepts_all_linear_and_explicit_lists(self):
+        assert build_peft_config({"target_modules": "all-linear"}).target_modules == "all-linear"
+        explicit = build_peft_config({"target_modules": ["q_proj", "v_proj"]})
+        assert set(explicit.target_modules) == {"q_proj", "v_proj"}
+
+
+@pytest.fixture
+def tiny_model_dir(tmp_path):
+    """Un GPT-2 de juguete con tokenizador y plantilla de chat, guardado en disco."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    vocab = {"[PAD]": 0, "[UNK]": 1, "<eos>": 2}
+    for word in ["hola", "mundo", "user", "assistant", "system", ":", "qué", "es", "lora", "sistema", "adiós"]:
+        vocab[word] = len(vocab)
+    backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = transformers.PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", eos_token="<eos>"
+    )
+    tokenizer.chat_template = (
+        "{% for m in messages %}{{ m['role'] }} : {{ m['content'] }} <eos> {% endfor %}"
+        "{% if add_generation_prompt %}assistant :{% endif %}"
+    )
+    # Como los tokenizadores de los modelos reales: sin token_type_ids.
+    tokenizer.model_input_names = ["input_ids", "attention_mask"]
+    model_dir = tmp_path / "tiny-base"
+    tokenizer.save_pretrained(model_dir)
+
+    config = transformers.GPT2Config(
+        vocab_size=len(vocab),
+        n_positions=32,
+        n_embd=16,
+        n_layer=1,
+        n_head=2,
+        bos_token_id=2,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    transformers.GPT2LMHeadModel(config).save_pretrained(model_dir)
+    return model_dir
+
+
+class TestModelLoading:
+    def test_from_pretrained_accepts_dtype(self, tiny_model_dir):
+        """`dtype=` es el nombre actual; `torch_dtype=` está deprecado desde 4.56."""
+        model = _from_pretrained_with_fallback(
+            str(tiny_model_dir), {"dtype": torch.float32, "trust_remote_code": False}
+        )
+        assert next(model.parameters()).dtype is torch.float32
+
+    def test_load_base_model_on_cpu(self, tiny_model_dir):
+        training = load_base_model(
+            {"base_model_id": str(tiny_model_dir), "attn_implementation": "sdpa"}, for_training=True
+        )
+        assert training.config.use_cache is False
+        inference = load_base_model({"base_model_id": str(tiny_model_dir)}, for_training=False)
+        assert inference.config.use_cache is True
+
+    def test_tokenizer_padding_sides(self, tiny_model_dir):
+        assert load_tokenizer(str(tiny_model_dir)).padding_side == "right"
+        assert load_tokenizer(str(tiny_model_dir), padding_side="left").padding_side == "left"
+
+
+class TestGeneration:
+    def test_generate_text_runs_end_to_end(self, tiny_model_dir):
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        assert tokenizer.padding_side == "left"
+        text = generate_text(model, tokenizer, prompt="hola mundo", max_new_tokens=3, temperature=0.0)
+        assert isinstance(text, str)
+
+    def test_context_budget_is_enforced_with_the_real_config(self, tiny_model_dir):
+        from src.chat import ContextBudgetExceeded
+
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        with pytest.raises(ContextBudgetExceeded) as excinfo:
+            generate_text(model, tokenizer, prompt="hola", max_new_tokens=100)
+        assert excinfo.value.limit == 32
+
+
+class TestMergeAdapter:
+    def test_merge_end_to_end_with_a_tiny_adapter(self, tiny_model_dir, tmp_path):
+        base = transformers.AutoModelForCausalLM.from_pretrained(str(tiny_model_dir), dtype=torch.float32)
+        lora = peft.LoraConfig(r=2, lora_alpha=4, target_modules=["c_attn"], task_type="CAUSAL_LM")
+        adapter_dir = tmp_path / "adapter"
+        peft.get_peft_model(base, lora).save_pretrained(str(adapter_dir))
+        assert (adapter_dir / "adapter_config.json").exists()
+
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "model": {"base_model_id": str(tiny_model_dir), "mixed_precision": "fp32"},
+                    "training": {"output_dir": str(tmp_path / "out"), "final_adapter_dir": str(adapter_dir)},
+                }
+            ),
+            encoding="utf-8",
+        )
+        output = tmp_path / "merged"
+
+        from src.merge_adapter import main
+
+        main(["--config", str(config_path), "--output-dir", str(output), "--device-map", "cpu"])
+
+        assert (output / "config.json").exists()
+        assert (output / "README.md").exists()
+        assert (output / "tokenizer_config.json").exists()
+        merged = transformers.AutoModelForCausalLM.from_pretrained(str(output))
+        assert not any("lora" in name for name, _ in merged.named_parameters())
+
+
+class TestApi:
+    def test_generate_endpoint_with_the_real_stack(self, tiny_model_dir, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        monkeypatch.setenv("BASE_MODEL_ID", str(tiny_model_dir))
+        monkeypatch.setenv("ADAPTER_DIR_OR_REPO", "none")
+        monkeypatch.setenv("API_USE_4BIT", "false")
+        app_module = importlib.import_module("api.app")
+
+        from tests.fakes import wait_until_loaded
+
+        with TestClient(app_module.app) as client:
+            wait_until_loaded(client, timeout=60)
+            ok = client.post("/generate", json={"prompt": "hola", "max_new_tokens": 3, "temperature": 0})
+            assert ok.status_code == 200, ok.text
+            assert isinstance(ok.json()["text"], str)
+
+            too_big = client.post("/generate", json={"prompt": "hola", "max_new_tokens": 4096})
+            assert too_big.status_code == 422

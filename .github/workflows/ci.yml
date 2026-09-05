@@ -3,34 +3,129 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  # Sin telemetría ni intentos de red en la pila de HF durante los tests.
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  WANDB_MODE: "disabled"
 
 jobs:
-  unit-tests:
+  lint:
+    name: ruff + mypy + hadolint + actionlint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dev requirements
+        run: python -m pip install -r requirements-dev.txt
+      - name: ruff check
+        run: ruff check .
+      - name: ruff format
+        run: ruff format --check .
+      - name: mypy
+        run: mypy src api
+      - name: hadolint (Dockerfile)
+        # No se hace `docker build`: la imagen CUDA pesa demasiado para los
+        # runners de GitHub. hadolint valida el Dockerfile estáticamente.
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+      - name: actionlint (workflows)
+        run: docker run --rm -v "${PWD}:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+
+  test:
+    name: pytest (light, py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dev requirements
+        # Sin torch ni la pila de ML: la suite ligera los sustituye por dobles
+        # (tests/conftest.py). Lo que sí importa de verdad -pydantic, fastapi,
+        # huggingface_hub, pyyaml, rich- viene en requirements-dev.txt.
+        run: python -m pip install -r requirements-dev.txt
+      - name: pytest with coverage
+        run: pytest -q --cov=src --cov=api --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 7
+
+  audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dev requirements
+        run: python -m pip install -r requirements-dev.txt
+      - name: pip-audit (runtime lock + dev requirements)
+        # Los avisos aceptados, con su justificación, están en scripts/audit.sh.
+        run: ./scripts/audit.sh
+
+  heavy-cpu:
+    name: heavy (real trl/transformers/peft on CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # La misma versión de Python que la imagen (Ubuntu 22.04).
           python-version: "3.10"
-      - name: Install light test deps
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.txt
+            requirements-torch.txt
+      - name: Install CPU torch (same version as the Docker image)
+        run: python -m pip install -r requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
+      - name: Install the runtime lock + dev requirements
+        run: python -m pip install -r requirements.lock -r requirements-dev.txt
+      - name: Show versions
         run: |
-          python -m pip install --upgrade pip
-          # pydantic: the request-size limits in api/schemas.py are plain model
-          # validation, so they are testable without torch - but the models
-          # themselves need pydantic at import time.
-          # fastapi + httpx: the admission-control tests drive /generate through
-          # TestClient with torch and the model loader stubbed out, so they run
-          # without the ML stack. Both are already runtime dependencies.
-          python -m pip install pyyaml pytest pydantic pyflakes fastapi httpx
-      - name: Syntax compile
-        run: |
-          python -m py_compile src/*.py api/*.py
-      - name: Static checks
-        # py_compile only parses: it accepts a name that is never defined, so a
-        # dropped import surfaces as a NameError at runtime rather than in CI.
-        # pyflakes catches undefined names and unused imports statically.
-        run: |
-          python -m pyflakes src/*.py api/*.py tests/*.py
-      - name: Tests
-        run: |
-          pytest -q
+          python - <<'PY'
+          import datasets, peft, torch, transformers, trl
+          print("torch", torch.__version__)
+          print("transformers", transformers.__version__)
+          print("trl", trl.__version__)
+          print("peft", peft.__version__)
+          print("datasets", datasets.__version__)
+          PY
+      - name: Heavy smoke tests
+        # REQUIRE_HEAVY_DEPS=1 convierte el "skip si no hay trl" en un fallo:
+        # este job existe justamente para ejecutarlos.
+        env:
+          REQUIRE_HEAVY_DEPS: "1"
+        run: pytest tests/heavy -m heavy -q -p no:cacheprovider
