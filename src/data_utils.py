@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+Message = dict[str, Any]
+
 
 def _clean(value: Any) -> str:
     if value is None:
@@ -9,22 +11,51 @@ def _clean(value: Any) -> str:
     return str(value).strip()
 
 
-def _prepend_system(prompt: list[dict[str, str]], system_prompt: str | None) -> list[dict[str, str]]:
+def _present(example: dict[str, Any], key: str) -> bool:
+    """Si la columna existe **y tiene valor**.
+
+    `datasets` alinea el esquema de todo el fichero: en un JSONL que mezcle
+    filas `instruction/output` con filas `prompt/completion`, las primeras
+    llegan con `prompt=None` y `completion=None`. Comprobar sólo `key in
+    example` daba True y esas filas se convertían en un prompt vacío y una
+    respuesta vacía sin que nadie avisara.
+    """
+    return example.get(key) is not None
+
+
+def _prepend_system(prompt: list[Message], system_prompt: str | None) -> list[Message]:
     if not system_prompt:
         return prompt
     if prompt and prompt[0].get("role") == "system":
         return prompt
-    return [{"role": "system", "content": system_prompt}] + prompt
+    return [{"role": "system", "content": system_prompt}, *prompt]
 
 
-def _as_chat_message_list(value: Any, role: str) -> list[dict[str, str]]:
+def _as_chat_message_list(value: Any, role: str, field: str) -> list[Message]:
     if isinstance(value, list):
         return value
-    return [{"role": role, "content": _clean(value)}]
+    text = _clean(value)
+    if not text:
+        raise ValueError(f"El campo {field} está vacío.")
+    return [{"role": role, "content": text}]
+
+
+def _require_user_turn(prompt: list[Message]) -> None:
+    """El prompt tiene que contener al menos un turno `user`.
+
+    Una conversación que empieza por `assistant` producía un prompt vacío (o
+    sólo con el system prompt): el modelo aprendía a contestar a nada. Es un
+    error del dato, no algo que normalizar.
+    """
+    if not any(message.get("role") == "user" for message in prompt):
+        raise ValueError(
+            "La conversación no tiene ningún turno user antes de la respuesta del assistant: "
+            "no hay pregunta a la que aprender a responder."
+        )
 
 
 def split_messages_to_prompt_completion(
-    messages: list[dict[str, Any]],
+    messages: list[Message],
     system_prompt: str | None = None,
 ) -> dict[str, Any]:
     if not messages:
@@ -42,6 +73,7 @@ def split_messages_to_prompt_completion(
     # own answer.
     prompt = messages[:last_assistant_idx]
     completion = [messages[last_assistant_idx]]
+    _require_user_turn(prompt)
     prompt = _prepend_system(prompt, system_prompt)
     return {"prompt": prompt, "completion": completion}
 
@@ -55,20 +87,18 @@ def to_prompt_completion(example: dict[str, Any], system_prompt: str | None = No
     - messages
     """
 
-    if "messages" in example and example["messages"] is not None:
+    if _present(example, "messages"):
         return split_messages_to_prompt_completion(example["messages"], system_prompt=system_prompt)
 
-    if "prompt" in example and "completion" in example:
-        prompt = _as_chat_message_list(example["prompt"], role="user")
-        completion = _as_chat_message_list(example["completion"], role="assistant")
+    if _present(example, "prompt") and _present(example, "completion"):
+        prompt = _as_chat_message_list(example["prompt"], role="user", field="prompt")
+        completion = _as_chat_message_list(example["completion"], role="assistant", field="completion")
+        _require_user_turn(prompt)
         prompt = _prepend_system(prompt, system_prompt)
         return {"prompt": prompt, "completion": completion}
 
     instruction = _clean(
-        example.get("instruction")
-        or example.get("question")
-        or example.get("input_text")
-        or example.get("prompt_text")
+        example.get("instruction") or example.get("question") or example.get("input_text") or example.get("prompt_text")
     )
     input_text = _clean(example.get("input") or example.get("context") or example.get("source"))
     output = _clean(
@@ -84,14 +114,9 @@ def to_prompt_completion(example: dict[str, Any], system_prompt: str | None = No
             "No pude encontrar una instrucción. Usa columnas instruction/input/output, prompt/completion o messages."
         )
     if not output:
-        raise ValueError(
-            "No pude encontrar la respuesta objetivo. Usa output, response, answer, completion o target."
-        )
+        raise ValueError("No pude encontrar la respuesta objetivo. Usa output, response, answer, completion o target.")
 
-    if input_text:
-        user_content = f"{instruction}\n\nEntrada/contexto:\n{input_text}"
-    else:
-        user_content = instruction
+    user_content = f"{instruction}\n\nEntrada/contexto:\n{input_text}" if input_text else instruction
 
     prompt = [{"role": "user", "content": user_content}]
     prompt = _prepend_system(prompt, system_prompt)

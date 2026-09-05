@@ -13,6 +13,7 @@ model:
 dataset:
   train_file: null
   eval_file: null
+  eval_ratio: 0.0
   hf_dataset: HuggingFaceH4/ultrachat_200k
   hf_config: null
   train_split: "train_sft[:1000]"

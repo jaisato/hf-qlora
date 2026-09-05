@@ -9,6 +9,11 @@ verificar en cualquier entorno.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
+Message = dict[str, Any]
+
 
 class ContextBudgetExceeded(ValueError):
     """La conversación no cabe en la ventana de contexto del modelo.
@@ -31,7 +36,59 @@ class ContextBudgetExceeded(ValueError):
         )
 
 
-def resolve_context_limit(model, tokenizer) -> int | None:
+class InvalidConversation(ValueError):
+    """La conversación no tiene la forma que exigen las plantillas de chat.
+
+    Las plantillas de varios modelos (Llama 2, Mistral) lanzan si los papeles
+    no alternan `user`/`assistant` empezando por `user`; las que lo toleran
+    (Qwen) producen un prompt sin sentido. En la API eso era un 500 desde
+    dentro de `apply_chat_template`; es culpa de la petición, así que se
+    detecta antes y se responde 422.
+    """
+
+
+def validate_conversation_roles(messages: list[Message]) -> None:
+    """Exige la forma `[system?] user (assistant user)* ` que espera `/generate`.
+
+    - Como mucho un mensaje `system`, y sólo al principio.
+    - Los demás alternan `user`/`assistant` empezando por `user`.
+    - El último es de `user`: el modelo genera la respuesta a ese turno. Una
+      conversación acabada en `assistant` pediría al modelo que se contestara a
+      sí mismo, que nunca es lo que quiere quien llama.
+
+    Raises:
+        InvalidConversation: con un mensaje que dice qué posición falla.
+    """
+    turns = list(messages)
+    offset = 0
+    if turns and turns[0].get("role") == "system":
+        turns = turns[1:]
+        offset = 1
+
+    if not turns:
+        raise InvalidConversation("Se necesita al menos un mensaje de usuario.")
+
+    for idx, message in enumerate(turns):
+        role = message.get("role")
+        position = idx + offset + 1
+        if role == "system":
+            raise InvalidConversation(
+                f"el mensaje {position} es system: sólo se admite un mensaje system, y al principio de la conversación"
+            )
+        expected = "user" if idx % 2 == 0 else "assistant"
+        if role != expected:
+            raise InvalidConversation(
+                f"los papeles deben alternar user/assistant empezando por user; "
+                f"el mensaje {position} es {role!r} y se esperaba {expected!r}"
+            )
+
+    if turns[-1].get("role") != "user":
+        raise InvalidConversation(
+            "la conversación debe terminar con un mensaje user: el modelo genera la respuesta a ese turno"
+        )
+
+
+def resolve_context_limit(model: Any, tokenizer: Any) -> int | None:
     """Ventana de contexto utilizable, o None si no se puede determinar.
 
     `tokenizer.model_max_length` es poco fiable por sí solo: cuando no está
@@ -52,7 +109,27 @@ def resolve_context_limit(model, tokenizer) -> int | None:
     return min(plausible) if plausible else None
 
 
-def advance_conversation(history: list[dict], prompt: str, trim, generate):
+def count_prompt_tokens(tokenizer: Any, history: list[Message], system_prompt: str | None = None) -> int:
+    """Tokens que ocupa el historial ya renderizado con la plantilla de chat.
+
+    Es la medida que usan tanto el CLI como la API para recortar: cuenta los
+    tokens de control que añade la plantilla, que un recuento sobre el texto
+    plano no ve.
+    """
+    text = tokenizer.apply_chat_template(
+        build_chat_messages(system_prompt=system_prompt, history=history),
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    return len(tokenizer(text)["input_ids"])
+
+
+def advance_conversation(
+    history: list[Message],
+    prompt: str,
+    trim: Callable[[list[Message]], list[Message]],
+    generate: Callable[[list[Message]], str],
+) -> tuple[list[Message], str | None]:
     """Aplica un turno de conversación y devuelve `(historial_nuevo, respuesta)`.
 
     Vive aquí, separada del bucle interactivo y sin dependencias, porque el orden
@@ -76,22 +153,22 @@ def advance_conversation(history: list[dict], prompt: str, trim, generate):
     """
     previous = list(history)
 
-    candidate = trim(history + [{"role": "user", "content": prompt}])
+    candidate = trim([*history, {"role": "user", "content": prompt}])
 
     try:
         answer = generate(candidate)
     except ContextBudgetExceeded:
         return previous, None
 
-    return candidate + [{"role": "assistant", "content": answer}], answer
+    return [*candidate, {"role": "assistant", "content": answer}], answer
 
 
 def trim_history_to_budget(
-    history: list[dict],
-    prompt_tokens_for,
+    history: list[Message],
+    prompt_tokens_for: Callable[[list[Message]], int],
     limit: int | None,
     max_new_tokens: int,
-) -> list[dict]:
+) -> list[Message]:
     """Descarta los turnos más antiguos hasta que la conversación quepa.
 
     Limitar el historial por número de mensajes no acota nada: veinte turnos
@@ -125,7 +202,7 @@ def trim_history_to_budget(
     return trimmed
 
 
-def _drop_orphan_replies(trimmed: list[dict]) -> None:
+def _drop_orphan_replies(trimmed: list[Message]) -> None:
     """Descarta los turnos de cabecera que no sean de `user`, in situ.
 
     Quitar mensajes de uno en uno por delante puede dejar la conversación
@@ -138,10 +215,10 @@ def _drop_orphan_replies(trimmed: list[dict]) -> None:
 
     Va **dentro** del bucle, justo después de cada descarte, y no al final: la
     condición del bucle vuelve a llamar a `prompt_tokens_for`, que en el CLI es
-    `_prompt_tokens()` y aplica la plantilla de chat. Realineando sólo al salir,
-    la lista se medía en ese estado intermedio -encabezada por el asistente
-    huérfano- y una plantilla estricta lanzaba ahí mismo, con lo que el arreglo
-    no servía de nada precisamente cuando hacía falta recortar.
+    `count_prompt_tokens()` y aplica la plantilla de chat. Realineando sólo al
+    salir, la lista se medía en ese estado intermedio -encabezada por el
+    asistente huérfano- y una plantilla estricta lanzaba ahí mismo, con lo que
+    el arreglo no servía de nada precisamente cuando hacía falta recortar.
 
     Sólo actúa después de un descarte, así que un historial que cabía entero se
     devuelve tal y como llegó: no es esta función quien decide que un historial
@@ -160,8 +237,8 @@ def _drop_orphan_replies(trimmed: list[dict]) -> None:
 def build_chat_messages(
     prompt: str | None = None,
     system_prompt: str | None = None,
-    history: list[dict] | None = None,
-) -> list[dict]:
+    history: list[Message] | None = None,
+) -> list[Message]:
     """Construye la lista de mensajes para `apply_chat_template`.
 
     `history` permite pasar una conversación completa (con turnos anteriores del
@@ -183,7 +260,7 @@ def build_chat_messages(
     Raises:
         ValueError: si no hay ningún mensaje de usuario.
     """
-    messages: list[dict] = []
+    messages: list[Message] = []
 
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})

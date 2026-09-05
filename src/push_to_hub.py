@@ -4,21 +4,22 @@ import argparse
 import os
 from pathlib import Path
 
-from huggingface_hub import create_repo, upload_folder
 from rich.console import Console
 
 from src.config import getenv_bool, load_config
+from src.hub import ADAPTER_UPLOAD_IGNORE_PATTERNS, publish_folder
 
 console = Console()
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Sube el adaptador entrenado a Hugging Face Hub.")
     parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
     parser.add_argument("--folder", default=None, help="Carpeta a subir. Por defecto training.final_adapter_dir.")
     parser.add_argument("--repo-id", default=None, help="Repo HF, por ejemplo usuario/modelo.")
     parser.add_argument("--private", default=None, choices=["true", "false"])
-    args = parser.parse_args()
+    parser.add_argument("--commit-message", default=None, help="Por defecto hub.commit_message del YAML.")
+    args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
     hub_cfg = cfg.get("hub", {})
@@ -29,7 +30,7 @@ def main():
         raise RuntimeError("Falta HF_TOKEN. Añádelo a .env o exporta HF_TOKEN.")
 
     folder = Path(args.folder or train_cfg.get("final_adapter_dir", "outputs/final_adapter"))
-    if not folder.exists():
+    if not folder.is_dir():
         raise FileNotFoundError(f"No existe la carpeta a subir: {folder}")
 
     repo_id = args.repo_id or os.getenv(hub_cfg.get("repo_id_env", "HF_HUB_REPO_ID"))
@@ -42,15 +43,13 @@ def main():
         private = args.private == "true"
 
     console.print(f"Creando/verificando repo: {repo_id} private={private}")
-    create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True, token=token)
-
-    console.print(f"Subiendo carpeta: {folder}")
-    result = upload_folder(
-        folder_path=str(folder),
-        repo_id=repo_id,
-        repo_type="model",
+    console.print(f"Subiendo carpeta: {folder} (se excluyen: {', '.join(ADAPTER_UPLOAD_IGNORE_PATTERNS)})")
+    result = publish_folder(
+        folder,
+        repo_id,
         token=token,
-        commit_message=hub_cfg.get("commit_message", "Upload QLoRA adapter"),
+        private=private,
+        commit_message=args.commit_message or hub_cfg.get("commit_message", "Upload QLoRA adapter"),
     )
     console.print(f"[bold green]Subido:[/bold green] {result}")
 

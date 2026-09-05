@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import torch
 from rich.console import Console
 
 from src.chat import (
     ContextBudgetExceeded,
+    Message,
     advance_conversation,
     build_chat_messages,
+    count_prompt_tokens,
     resolve_context_limit,
     trim_history_to_budget,
 )
@@ -19,26 +23,16 @@ from src.model_loader import load_model_for_inference
 console = Console()
 
 
-def _prompt_tokens(tokenizer, history: list[dict], system_prompt: str | None) -> int:
-    """Tokens que ocupa el historial ya renderizado con la plantilla de chat."""
-    text = tokenizer.apply_chat_template(
-        build_chat_messages(system_prompt=system_prompt, history=history),
-        tokenize=False,
-        add_generation_prompt=True,
-    )
-    return len(tokenizer(text)["input_ids"])
-
-
 def generate_text(
-    model,
-    tokenizer,
+    model: Any,
+    tokenizer: Any,
     prompt: str | None = None,
     system_prompt: str | None = None,
     max_new_tokens: int = 256,
     temperature: float = 0.7,
     top_p: float = 0.9,
     repetition_penalty: float = 1.05,
-    history: list[dict] | None = None,
+    history: list[Message] | None = None,
 ) -> str:
     messages = build_chat_messages(
         prompt=prompt,
@@ -80,11 +74,81 @@ def generate_text(
             pad_token_id=tokenizer.eos_token_id,
         )
 
-    new_tokens = output[0][inputs["input_ids"].shape[-1]:]
-    return tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+    new_tokens = output[0][inputs["input_ids"].shape[-1] :]
+    return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
 
 
-def main():
+def interactive_loop(
+    model: Any,
+    tokenizer: Any,
+    *,
+    system_prompt: str | None,
+    max_new_tokens: int,
+    temperature: float,
+    top_p: float,
+    repetition_penalty: float,
+    read_input: Callable[[str], str] = input,
+) -> None:
+    """Bucle de chat que conserva el historial de la sesión (`/reset` lo vacía).
+
+    `read_input` se inyecta para poder recorrer el bucle en los tests sin
+    terminal: cualquier callable que devuelva la línea siguiente y lance
+    `EOFError` o `KeyboardInterrupt` para terminar.
+    """
+    console.print("[bold]Modo interactivo. Ctrl+C para salir, /reset para empezar de cero.[/bold]")
+
+    # El modo interactivo trataba cada línea como una conversación nueva: el
+    # modelo no recordaba nada de lo anterior, así que "¿y eso por qué?" no
+    # tenía a qué referirse. Ahora se mantiene el historial de la sesión.
+    history: list[Message] = []
+
+    while True:
+        try:
+            prompt = read_input("\nUsuario> ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            break
+        if not prompt:
+            continue
+        if prompt == "/reset":
+            history = []
+            console.print("[dim]Conversación reiniciada.[/dim]")
+            continue
+
+        history, answer = advance_conversation(
+            history,
+            prompt,
+            trim=lambda msgs: trim_history_to_budget(
+                msgs,
+                lambda m: count_prompt_tokens(tokenizer, m, system_prompt),
+                resolve_context_limit(model, tokenizer),
+                max_new_tokens,
+            ),
+            generate=lambda msgs: generate_text(
+                model,
+                tokenizer,
+                system_prompt=system_prompt,
+                history=msgs,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            ),
+        )
+
+        if answer is None:
+            # El mensaje no cabía ni por sí solo. advance_conversation ha
+            # devuelto la conversación tal y como estaba.
+            console.print(
+                "\n[bold red]El mensaje no cabe en el contexto del modelo.[/bold red] "
+                "[dim]Se ha descartado; la conversación sigue intacta.[/dim]"
+            )
+            continue
+
+        console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Inferencia local con modelo base + adaptador LoRA.")
     parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
     parser.add_argument("--base-model-id", default=None)
@@ -95,7 +159,7 @@ def main():
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--top-p", type=float, default=None)
     parser.add_argument("--no-4bit", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     cfg = load_config(args.config) if Path(args.config).exists() else {}
     model_cfg = cfg.get("model", {})
@@ -135,57 +199,15 @@ def main():
         console.print(answer)
         return
 
-    console.print("[bold]Modo interactivo. Ctrl+C para salir, /reset para empezar de cero.[/bold]")
-
-    # El modo interactivo trataba cada línea como una conversación nueva: el
-    # modelo no recordaba nada de lo anterior, así que "¿y eso por qué?" no
-    # tenía a qué referirse. Ahora se mantiene el historial de la sesión.
-    history: list[dict] = []
-
-    while True:
-        try:
-            prompt = input("\nUsuario> ").strip()
-        except (KeyboardInterrupt, EOFError):
-            print()
-            break
-        if not prompt:
-            continue
-        if prompt == "/reset":
-            history = []
-            console.print("[dim]Conversación reiniciada.[/dim]")
-            continue
-
-        history, answer = advance_conversation(
-            history,
-            prompt,
-            trim=lambda msgs: trim_history_to_budget(
-                msgs,
-                lambda m: _prompt_tokens(tokenizer, m, system_prompt),
-                resolve_context_limit(model, tokenizer),
-                max_new_tokens,
-            ),
-            generate=lambda msgs: generate_text(
-                model,
-                tokenizer,
-                system_prompt=system_prompt,
-                history=msgs,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                repetition_penalty=repetition_penalty,
-            ),
-        )
-
-        if answer is None:
-            # El mensaje no cabía ni por sí solo. advance_conversation ha
-            # devuelto la conversación tal y como estaba.
-            console.print(
-                "\n[bold red]El mensaje no cabe en el contexto del modelo.[/bold red] "
-                "[dim]Se ha descartado; la conversación sigue intacta.[/dim]"
-            )
-            continue
-
-        console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
+    interactive_loop(
+        model,
+        tokenizer,
+        system_prompt=system_prompt,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        repetition_penalty=repetition_penalty,
+    )
 
 
 if __name__ == "__main__":

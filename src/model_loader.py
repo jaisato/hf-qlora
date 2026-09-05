@@ -8,6 +8,10 @@ from peft import PeftModel, prepare_model_for_kbit_training
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 
+def _hf_token() -> str | None:
+    return os.getenv("HF_TOKEN") or None
+
+
 def resolve_dtype(mixed_precision: str | None = "auto") -> torch.dtype:
     value = (mixed_precision or "auto").lower()
     if value in {"bf16", "bfloat16"}:
@@ -39,20 +43,28 @@ def build_bnb_config(
     )
 
 
-def load_tokenizer(base_model_id: str, trust_remote_code: bool = False):
+def load_tokenizer(base_model_id: str, trust_remote_code: bool = False, padding_side: str = "right") -> Any:
+    """Carga el tokenizador con `pad_token` garantizado.
+
+    `padding_side` es `right` para entrenar (lo que espera el collator de SFT)
+    y `left` para generar: en un modelo decoder-only el relleno tiene que ir
+    delante para que el último token de cada secuencia sea real; con relleno a
+    la derecha la generación por lotes continúa a partir de tokens de relleno y
+    produce basura, y transformers lo avisa en cada llamada.
+    """
     tokenizer = AutoTokenizer.from_pretrained(
         base_model_id,
         trust_remote_code=trust_remote_code,
         use_fast=True,
-        token=os.getenv("HF_TOKEN") or None,
+        token=_hf_token(),
     )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    tokenizer.padding_side = "right"
+    tokenizer.padding_side = padding_side
     return tokenizer
 
 
-def _from_pretrained_with_fallback(base_model_id: str, kwargs: dict[str, Any]):
+def _from_pretrained_with_fallback(base_model_id: str, kwargs: dict[str, Any]) -> Any:
     try:
         return AutoModelForCausalLM.from_pretrained(base_model_id, **kwargs)
     except TypeError as exc:
@@ -64,7 +76,7 @@ def _from_pretrained_with_fallback(base_model_id: str, kwargs: dict[str, Any]):
         raise exc
 
 
-def load_base_model(model_cfg: dict[str, Any], for_training: bool = False):
+def load_base_model(model_cfg: dict[str, Any], for_training: bool = False) -> Any:
     base_model_id = model_cfg["base_model_id"]
     trust_remote_code = bool(model_cfg.get("trust_remote_code", False))
     use_4bit = bool(model_cfg.get("use_4bit", True))
@@ -80,25 +92,28 @@ def load_base_model(model_cfg: dict[str, Any], for_training: bool = False):
 
     kwargs: dict[str, Any] = {
         "trust_remote_code": trust_remote_code,
-        "token": os.getenv("HF_TOKEN") or None,
+        "token": _hf_token(),
     }
 
     attn_impl = model_cfg.get("attn_implementation")
     if attn_impl:
         kwargs["attn_implementation"] = attn_impl
 
+    # `dtype`, no `torch_dtype`: transformers renombró el argumento en la 4.56
+    # y el nombre antiguo emite una deprecación en cada carga (y desaparece en
+    # la 5.x). requirements.txt exige >= 4.56.2.
     if torch.cuda.is_available():
         kwargs["device_map"] = {"": 0}
-        kwargs["torch_dtype"] = compute_dtype
+        kwargs["dtype"] = compute_dtype
         if quantization_config is not None:
             kwargs["quantization_config"] = quantization_config
     else:
-        kwargs["torch_dtype"] = torch.float32
+        kwargs["dtype"] = torch.float32
 
     model = _from_pretrained_with_fallback(base_model_id, kwargs)
 
     if hasattr(model.config, "use_cache"):
-        model.config.use_cache = False if for_training else True
+        model.config.use_cache = not for_training
 
     if for_training and quantization_config is not None:
         model = prepare_model_for_kbit_training(
@@ -116,7 +131,7 @@ def load_model_for_inference(
     trust_remote_code: bool = False,
     mixed_precision: str = "auto",
     attn_implementation: str = "sdpa",
-):
+) -> tuple[Any, Any]:
     model_cfg = {
         "base_model_id": base_model_id,
         "trust_remote_code": trust_remote_code,
@@ -126,14 +141,14 @@ def load_model_for_inference(
         "bnb_4bit_quant_type": "nf4",
         "bnb_4bit_use_double_quant": True,
     }
-    tokenizer = load_tokenizer(base_model_id, trust_remote_code=trust_remote_code)
+    tokenizer = load_tokenizer(base_model_id, trust_remote_code=trust_remote_code, padding_side="left")
     model = load_base_model(model_cfg, for_training=False)
 
     if adapter_dir_or_repo and adapter_dir_or_repo.strip().lower() not in {"none", "base", ""}:
         model = PeftModel.from_pretrained(
             model,
             adapter_dir_or_repo,
-            token=os.getenv("HF_TOKEN") or None,
+            token=_hf_token(),
         )
 
     model.eval()

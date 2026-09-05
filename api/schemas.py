@@ -9,10 +9,51 @@ CI.
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+log = logging.getLogger("api")
+
+
+def env_float(name: str, default: float, *, minimum: float | None = None) -> float:
+    """Lee un número de coma flotante del entorno; ante un valor inválido avisa y usa `default`.
+
+    `float(os.getenv(...))` a pelo convertía un `GENERATION_QUEUE_TIMEOUT_S=60s`
+    en un `ValueError` al importar el módulo, es decir, en un servidor que no
+    arranca sin decir qué variable era.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or (minimum is not None and value < minimum):
+        floor = f" >= {minimum}" if minimum is not None else ""
+        log.warning("Ignorando %s=%r: se esperaba un número%s; se usa %s", name, raw, floor, default)
+        return default
+    return value
+
+
+def env_int(name: str, default: int, *, minimum: int | None = None) -> int:
+    """Lee un entero del entorno; ante un valor inválido avisa y usa `default`."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        log.warning("Ignorando %s=%r: se esperaba un entero; se usa %s", name, raw, default)
+        return default
+    if minimum is not None and value < minimum:
+        log.warning("Ignorando %s=%r: se esperaba un entero >= %s; se usa %s", name, raw, minimum, default)
+        return default
+    return value
 
 
 # Both request shapes feed the same tokenizer, so they share one ceiling.
@@ -20,8 +61,8 @@ MAX_TEXT_CHARS = 32_000
 
 # Cuánto espera una petición a que el modelo quede libre antes de rendirse.
 # Sólo se genera de una en una (la GPU no da para más), así que la cola es
-# real; lo que no puede ser es ilimitada.
-GENERATION_QUEUE_TIMEOUT_S = float(os.getenv("GENERATION_QUEUE_TIMEOUT_S", "60"))
+# real; lo que no puede ser es ilimitada. 0 es válido: sin cola.
+GENERATION_QUEUE_TIMEOUT_S = env_float("GENERATION_QUEUE_TIMEOUT_S", 60.0, minimum=0.0)
 
 # Tope de mensajes por petición: el historial completo se tokeniza y se copia a
 # la GPU, así que una conversación arbitrariamente larga es una vía sencilla
@@ -40,7 +81,7 @@ MAX_MESSAGES = 50
 # de conversación no debe ampliar lo que un cliente puede hacer gastar al
 # servidor. `max_new_tokens` está acotado aparte (<= 4096), de modo que el coste
 # total por petición queda limitado por los dos extremos.
-MAX_TOTAL_CHARS = int(os.getenv("MAX_TOTAL_CHARS", str(MAX_TEXT_CHARS)))
+MAX_TOTAL_CHARS = env_int("MAX_TOTAL_CHARS", MAX_TEXT_CHARS, minimum=1)
 
 
 class ChatMessage(BaseModel):
@@ -74,7 +115,7 @@ class GenerateRequest(BaseModel):
     repetition_penalty: float = Field(default=1.05, gt=0.0, le=5.0)
 
     @model_validator(mode="after")
-    def _top_p_requires_sampling(self) -> "GenerateRequest":
+    def _top_p_requires_sampling(self) -> GenerateRequest:
         # generate_text() drops top_p entirely when temperature is 0, so
         # top_p=0 is a valid part of a greedy request and used to be accepted.
         # With sampling on it is meaningless, and transformers would raise deep
@@ -85,7 +126,7 @@ class GenerateRequest(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _total_size_within_budget(self) -> "GenerateRequest":
+    def _total_size_within_budget(self) -> GenerateRequest:
         """Acota el tamaño agregado de la petición, no sólo el de cada parte.
 
         `prompt` y cada `content` ya están limitados de forma individual, pero lo
@@ -99,9 +140,7 @@ class GenerateRequest(BaseModel):
             total += sum(len(m.content) for m in self.messages)
 
         if total > MAX_TOTAL_CHARS:
-            raise ValueError(
-                f"la conversación suma {total} caracteres y el máximo es {MAX_TOTAL_CHARS}"
-            )
+            raise ValueError(f"la conversación suma {total} caracteres y el máximo es {MAX_TOTAL_CHARS}")
 
         return self
 
@@ -110,3 +149,7 @@ class GenerateResponse(BaseModel):
     text: str
     base_model_id: str
     adapter: str | None
+    # Mensajes del historial que hubo que descartar para que la conversación
+    # cupiera en la ventana de contexto (los más antiguos primero, como en el
+    # CLI). 0 si se envió tal cual llegó.
+    trimmed_messages: int = 0
