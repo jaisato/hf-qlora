@@ -208,6 +208,60 @@ class TestMergeAdapter:
         assert not any("lora" in name for name, _ in merged.named_parameters())
 
 
+class TestEvaluate:
+    """La evaluación toca dos cosas que sólo la pila real puede confirmar.
+
+    Que `model(input_ids=..., labels=...)` devuelve una pérdida con las
+    etiquetas enmascaradas a -100, y que el prompt renderizado con
+    `add_generation_prompt=True` es prefijo del ejemplo completo, que es de
+    donde sale cuántos tokens son respuesta.
+    """
+
+    def test_loss_and_perplexity_on_a_tiny_model(self, tiny_model_dir, tmp_path):
+        import math
+
+        from src.evaluate import Example, evaluate, example_loss
+
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        example = Example(1, [{"role": "user", "content": "hola"}], [{"role": "assistant", "content": "mundo"}])
+
+        loss, tokens = example_loss(model, tokenizer, example)
+
+        assert tokens > 0
+        assert math.isfinite(loss)
+
+        result = evaluate(model, tokenizer, [example])
+        assert result.examples == 1
+        assert result.perplexity == pytest.approx(math.exp(result.loss))
+
+    def test_command_writes_metrics_next_to_the_adapter(self, tiny_model_dir, tmp_path):
+        import json
+
+        from src.evaluate import main
+
+        eval_file = tmp_path / "eval.jsonl"
+        eval_file.write_text(json.dumps({"prompt": "hola", "completion": "mundo"}) + "\n", encoding="utf-8")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "model": {"base_model_id": str(tiny_model_dir), "mixed_precision": "fp32", "use_4bit": False},
+                    "dataset": {"eval_file": str(eval_file)},
+                    "training": {"output_dir": str(tmp_path / "out"), "max_length": 32},
+                    "generation": {"max_new_tokens": 2},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert main(["--config", str(config_path), "--adapter-dir", "none", "--samples", "1"]) == 0
+
+        metrics = json.loads((tmp_path / "out" / "metrics.json").read_text(encoding="utf-8"))
+        assert metrics["examples"] == 1
+        assert metrics["perplexity"] > 0
+        assert metrics["samples"][0]["reference"] == "mundo"
+
+
 class TestApi:
     def test_generate_endpoint_with_the_real_stack(self, tiny_model_dir, monkeypatch):
         from fastapi.testclient import TestClient

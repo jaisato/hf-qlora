@@ -37,6 +37,7 @@ PROJECT_MODULES_BOUND_TO_ML = (
     "src.merge_adapter",
     "src.check_gpu",
     "src.oom",
+    "src.evaluate",
     "api.app",
 )
 
@@ -82,14 +83,28 @@ class FakeConfig:
 class FakeModel:
     """Modelo de mentira: registra las llamadas y genera siempre los mismos tokens."""
 
-    def __init__(self, *, max_position_embeddings: int | None = None, new_tokens: Iterable[int] = (7, 8, 9)) -> None:
+    def __init__(
+        self,
+        *,
+        max_position_embeddings: int | None = None,
+        new_tokens: Iterable[int] = (7, 8, 9),
+        losses: Iterable[float] = (1.0,),
+    ) -> None:
         self.config = FakeConfig(use_cache=True)
         if max_position_embeddings is not None:
             self.config.max_position_embeddings = max_position_embeddings
         self.new_tokens = list(new_tokens)
+        self.losses = list(losses)
         self.generate_calls: list[dict[str, Any]] = []
+        self.forward_calls: list[dict[str, Any]] = []
         self.eval_calls = 0
         self.saved_to: list[dict[str, Any]] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        """Paso hacia delante con `labels`: devuelve una pérdida de la lista, en bucle."""
+        self.forward_calls.append(kwargs)
+        loss = self.losses[(len(self.forward_calls) - 1) % len(self.losses)]
+        return types.SimpleNamespace(loss=loss)
 
     def parameters(self) -> Iterator[FakeParameter]:
         yield FakeParameter()
@@ -284,6 +299,8 @@ class MLStubs:
         torch.float32 = FakeDType("float32")  # type: ignore[attr-defined]
         torch.OutOfMemoryError = FakeOutOfMemoryError  # type: ignore[attr-defined]
         torch.inference_mode = inference_mode  # type: ignore[attr-defined]
+        torch.no_grad = inference_mode  # type: ignore[attr-defined]
+        torch.tensor = lambda data, **kwargs: FakeTensor(data)  # type: ignore[attr-defined]
         torch.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
             is_available=lambda: cuda,
             is_bf16_supported=lambda: bf16,

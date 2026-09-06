@@ -224,6 +224,31 @@ curl -i http://localhost:8000/health
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
 
+## Evaluar el adaptador entrenado
+
+`all_metrics.json` guarda la pérdida del último paso de entrenamiento, que
+depende del checkpoint y del scheduler. Para medir el adaptador tal y como se
+va a usar:
+
+```bash
+make evaluate CONFIG=configs/qwen15b_8gb.yaml
+# o directamente:
+python -m src.evaluate --config configs/qwen15b_8gb.yaml --samples 3
+python -m src.evaluate --config configs/qwen15b_8gb.yaml --adapter-dir none   # el modelo base, para comparar
+```
+
+Recorre `dataset.eval_file` (o `--eval-file`) y da **loss** y **perplexity**,
+medidas sólo sobre la respuesta -los tokens del prompt se enmascaran, igual que
+en el entrenamiento con `completion_only_loss`- y ponderadas por tokens, así
+que un ejemplo largo pesa lo que ocupa. Con `--samples N` genera además las N
+primeras respuestas junto a su referencia, para leerlas.
+
+El informe se escribe en `metrics.json` **junto al adaptador** (o en
+`training.output_dir` si el adaptador es un repo del Hub; `--output` lo
+cambia), y `--json` lo saca también por pantalla. Los ejemplos que no caben en
+`training.max_length` se descartan y se cuentan aparte: mezclarlos truncados
+con los enteros haría la cifra incomparable entre datasets.
+
 ## Publicar adaptador en Hugging Face Hub
 
 Edita `.env`:
@@ -406,6 +431,7 @@ make push       # publica el adaptador en el Hub
 make merge      # fusiona adaptador y modelo base
 make print-config # valida el YAML y enseña la configuración resuelta
 make validate-data # revisa el dataset antes de entrenar
+make evaluate   # loss y perplexity del adaptador sobre dataset.eval_file
 make clean      # borra outputs/, wandb/ y cachés
 ```
 
@@ -486,6 +512,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 │   ├── config_schema.py       esquema pydantic del YAML
 │   ├── print_config.py        imprime la configuración resuelta
 │   ├── validate_dataset.py    revisa el dataset antes de entrenar
+│   ├── evaluate.py            loss/perplexity de un adaptador
 │   ├── model_loader.py, data_utils.py, chat.py, config.py, oom.py, check_gpu.py
 ├── tests/                     suite ligera (sin torch) y tests/heavy (pila real, CI)
 ├── model_card_template.md     plantilla de la card del adaptador

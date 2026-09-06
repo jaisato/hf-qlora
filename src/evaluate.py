@@ -1,0 +1,317 @@
+"""Evalúa un adaptador ya entrenado: `python -m src.evaluate --config ...`.
+
+El entrenamiento deja `all_metrics.json` con la pérdida del último paso, que
+depende del checkpoint y de cómo iba el scheduler. Esto es otra cosa: coger el
+adaptador guardado -o uno del Hub-, pasarle un fichero de evaluación entero y
+dar la pérdida y la perplejidad del modelo tal y como se va a usar, más unas
+cuantas generaciones para leerlas con los ojos. Es lo que permite comparar dos
+entrenamientos, o el adaptador contra el modelo base (`--adapter-dir none`).
+
+La pérdida se mide **sólo sobre la respuesta**, igual que el entrenamiento
+(`completion_only_loss=True`): los tokens del prompt se enmascaran con -100. Un
+promedio que incluyera el prompt bajaría con prompts largos y previsibles sin
+que el modelo hubiera aprendido nada.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import torch
+from rich.console import Console
+
+from src.chat import Message
+from src.config import load_train_config
+from src.config_schema import ConfigError
+from src.data_utils import DatasetRowError, to_prompt_completion
+from src.infer import generate_text
+from src.model_loader import load_model_for_inference
+from src.validate_dataset import align_schema, read_jsonl
+
+console = Console()
+
+# Valor que ignora la función de pérdida de transformers.
+IGNORE_INDEX = -100
+
+
+@dataclass
+class Example:
+    line: int
+    prompt: list[Message]
+    completion: list[Message]
+
+
+@dataclass
+class EvaluationResult:
+    examples: int = 0
+    completion_tokens: int = 0
+    loss_sum: float = 0.0
+    skipped_broken: int = 0
+    skipped_too_long: int = 0
+    samples: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def loss(self) -> float:
+        # Media ponderada por tokens: un ejemplo de 200 tokens pesa lo que pesa,
+        # no lo mismo que uno de 5.
+        return self.loss_sum / self.completion_tokens if self.completion_tokens else float("nan")
+
+    @property
+    def perplexity(self) -> float:
+        return perplexity(self.loss)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "examples": self.examples,
+            "completion_tokens": self.completion_tokens,
+            "loss": round(self.loss, 6) if self.completion_tokens else None,
+            "perplexity": round(self.perplexity, 4) if self.completion_tokens else None,
+            "skipped_broken": self.skipped_broken,
+            "skipped_too_long": self.skipped_too_long,
+            "samples": self.samples,
+        }
+
+
+def perplexity(loss: float) -> float:
+    """`exp(loss)`, sin desbordar.
+
+    Un adaptador roto puede dar pérdidas de tres cifras, y `math.exp(800)`
+    lanza `OverflowError` en vez de devolver el infinito que representa.
+    """
+    if math.isnan(loss):
+        return float("nan")
+    try:
+        return math.exp(loss)
+    except OverflowError:
+        return float("inf")
+
+
+def common_prefix_length(first: list[int], second: list[int]) -> int:
+    """Cuántos tokens iniciales comparten dos secuencias.
+
+    Así se sabe dónde acaba el prompt dentro del ejemplo completo sin suponer
+    que la plantilla de chat produce exactamente el mismo texto en los dos
+    casos: se comparan los ids, no las cadenas.
+    """
+    length = 0
+    for left, right in zip(first, second, strict=False):
+        if left != right:
+            break
+        length += 1
+    return length
+
+
+def mask_prompt_labels(input_ids: list[int], prompt_length: int) -> list[int]:
+    """Etiquetas del ejemplo con el prompt enmascarado."""
+    return [IGNORE_INDEX] * prompt_length + list(input_ids[prompt_length:])
+
+
+def load_examples(path: Path, system_prompt: str | None = None) -> tuple[list[Example], int]:
+    """Convierte el JSONL a prompt/completion; devuelve `(ejemplos, filas descartadas)`."""
+    rows, problems = read_jsonl(path)
+    skipped = len(problems)
+    examples: list[Example] = []
+    for index, row in enumerate(align_schema(rows)):
+        if row is None:
+            continue
+        try:
+            converted = to_prompt_completion(row, system_prompt=system_prompt)
+        except (DatasetRowError, ValueError, TypeError, AttributeError):
+            skipped += 1
+            continue
+        examples.append(Example(index + 1, converted["prompt"], converted["completion"]))
+    return examples, skipped
+
+
+def _render(tokenizer: Any, messages: list[Message], add_generation_prompt: bool) -> list[int]:
+    text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt)
+    return list(tokenizer(text)["input_ids"])
+
+
+def example_loss(model: Any, tokenizer: Any, example: Example) -> tuple[float, int]:
+    """Pérdida media del ejemplo y cuántos tokens de respuesta la sostienen.
+
+    Devuelve `(0.0, 0)` si el ejemplo no aporta ningún token de respuesta (una
+    respuesta vacía, o una plantilla que no deja hueco), para que el promedio no
+    lo cuente.
+    """
+    prompt_ids = _render(tokenizer, example.prompt, add_generation_prompt=True)
+    full_ids = _render(tokenizer, [*example.prompt, *example.completion], add_generation_prompt=False)
+    prompt_length = common_prefix_length(prompt_ids, full_ids)
+    completion_tokens = len(full_ids) - prompt_length
+    if completion_tokens <= 0:
+        return 0.0, 0
+
+    input_ids = torch.tensor([full_ids])
+    labels = torch.tensor([mask_prompt_labels(full_ids, prompt_length)])
+    device = next(model.parameters()).device
+    with torch.no_grad():
+        output = model(input_ids=input_ids.to(device), labels=labels.to(device))
+    return float(output.loss), completion_tokens
+
+
+def evaluate(
+    model: Any,
+    tokenizer: Any,
+    examples: list[Example],
+    *,
+    max_length: int | None = None,
+    samples: int = 0,
+    generation: dict[str, Any] | None = None,
+) -> EvaluationResult:
+    """Recorre los ejemplos midiendo la pérdida, y genera los primeros `samples`."""
+    result = EvaluationResult()
+    generation = generation or {}
+
+    for example in examples:
+        loss, tokens = example_loss(model, tokenizer, example)
+        if tokens == 0:
+            result.skipped_broken += 1
+            continue
+        if max_length and tokens + 1 > max_length:
+            # Al entrenar, un ejemplo más largo que max_length se trunca. Aquí
+            # se descarta y se dice cuántos: promediar ejemplos truncados y
+            # enteros en la misma cifra la vuelve incomparable entre datasets.
+            result.skipped_too_long += 1
+            continue
+        result.examples += 1
+        result.completion_tokens += tokens
+        result.loss_sum += loss * tokens
+
+    for example in examples[:samples]:
+        result.samples.append(_sample(model, tokenizer, example, generation))
+    return result
+
+
+def _sample(model: Any, tokenizer: Any, example: Example, generation: dict[str, Any]) -> dict[str, str]:
+    system_prompt = None
+    history = list(example.prompt)
+    if history and history[0].get("role") == "system":
+        system_prompt = str(history[0].get("content"))
+        history = history[1:]
+
+    generated = generate_text(
+        model,
+        tokenizer,
+        system_prompt=system_prompt,
+        history=history,
+        max_new_tokens=int(generation.get("max_new_tokens", 256)),
+        temperature=float(generation.get("temperature", 0.7)),
+        top_p=float(generation.get("top_p", 0.9)),
+        repetition_penalty=float(generation.get("repetition_penalty", 1.05)),
+    )
+    return {
+        "prompt": "\n".join(str(message.get("content", "")) for message in history),
+        "reference": "\n".join(str(message.get("content", "")) for message in example.completion),
+        "generated": generated,
+    }
+
+
+def metrics_path(adapter: str | None, output_dir: str, override: str | None) -> Path:
+    """Dónde se escribe `metrics.json`: junto al adaptador si es una carpeta local."""
+    if override:
+        return Path(override)
+    if adapter and Path(adapter).is_dir():
+        return Path(adapter) / "metrics.json"
+    # Un repo del Hub (o `none`) no tiene carpeta donde dejarlo.
+    return Path(output_dir) / "metrics.json"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Evalúa un adaptador entrenado: pérdida y perplejidad.")
+    parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
+    parser.add_argument("--eval-file", default=None, help="JSONL de evaluación; por defecto dataset.eval_file.")
+    parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el modelo base.")
+    parser.add_argument("--max-samples", type=int, default=None, help="Evalúa sólo los N primeros ejemplos.")
+    parser.add_argument("--samples", type=int, default=0, help="Genera respuestas para los N primeros ejemplos.")
+    parser.add_argument("--output", default=None, help="Dónde escribir metrics.json.")
+    parser.add_argument("--no-4bit", action="store_true")
+    parser.add_argument("--json", action="store_true", help="Imprime el informe en JSON.")
+    args = parser.parse_args(argv)
+
+    try:
+        config = load_train_config(args.config)
+    except (ConfigError, FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    eval_file = args.eval_file or config.dataset.eval_file
+    if not eval_file:
+        print(
+            "No hay fichero de evaluación: configura dataset.eval_file o usa --eval-file.",
+            file=sys.stderr,
+        )
+        return 2
+    eval_path = Path(eval_file)
+    if not eval_path.is_file():
+        print(f"No existe el fichero de evaluación: {eval_path}", file=sys.stderr)
+        return 2
+
+    examples, skipped = load_examples(eval_path, system_prompt=config.dataset.system_prompt)
+    if args.max_samples:
+        examples = examples[: args.max_samples]
+    if not examples:
+        print(f"No hay ejemplos que evaluar en {eval_path}.", file=sys.stderr)
+        return 2
+
+    adapter = args.adapter_dir or config.training.final_adapter_dir
+    model, tokenizer = load_model_for_inference(
+        base_model_id=config.model.base_model_id,
+        adapter_dir_or_repo=adapter,
+        use_4bit=not args.no_4bit and config.model.use_4bit,
+        trust_remote_code=config.model.trust_remote_code,
+        mixed_precision=config.model.mixed_precision,
+        attn_implementation=config.model.attn_implementation,
+    )
+
+    result = evaluate(
+        model,
+        tokenizer,
+        examples,
+        max_length=config.training.max_length,
+        samples=args.samples,
+        generation=config.generation.model_dump(),
+    )
+
+    report: dict[str, Any] = {
+        "base_model_id": config.model.base_model_id,
+        "adapter": adapter,
+        "eval_file": str(eval_path),
+        "max_length": config.training.max_length,
+        "skipped_unreadable": skipped,
+        **result.to_dict(),
+    }
+
+    destination = metrics_path(adapter, config.training.output_dir, args.output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    console.print(f"Evaluado {eval_path} con {adapter}")
+    console.print(f"  ejemplos: {result.examples} ({result.completion_tokens} tokens de respuesta)")
+    console.print(f"  loss: {result.loss:.4f}")
+    console.print(f"  perplexity: {result.perplexity:.4f}")
+    if skipped or result.skipped_broken or result.skipped_too_long:
+        console.print(
+            f"  descartados: {skipped} ilegibles, {result.skipped_broken} sin respuesta, "
+            f"{result.skipped_too_long} más largos que max_length={config.training.max_length}"
+        )
+    for sample in result.samples:
+        console.print(f"\n[bold]Prompt:[/bold] {sample['prompt']}")
+        console.print(f"[dim]Referencia:[/dim] {sample['reference']}")
+        console.print(f"[bold green]Generado:[/bold green] {sample['generated']}")
+    console.print(f"\nMétricas escritas en {destination}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

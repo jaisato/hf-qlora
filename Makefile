@@ -1,4 +1,4 @@
-.PHONY: build gpu smoke train api shell chat push merge print-config validate-data test lint lint-docker format typecheck check lock audit clean
+.PHONY: build gpu smoke train api shell chat push merge print-config validate-data evaluate test lint lint-docker format typecheck check lock audit clean
 
 CONFIG ?= configs/qwen15b_8gb.yaml
 PROMPT ?= "Explica en español qué es LoRA y para qué sirve."
@@ -45,6 +45,11 @@ print-config:
 # `RUNNER=` y sin transformers instalado el informe sale en caracteres.
 validate-data:
 	docker compose run --rm --no-deps train python -m src.validate_dataset --config $(CONFIG)
+
+# Loss y perplejidad del adaptador sobre dataset.eval_file. Necesita GPU (o
+# mucha paciencia en CPU): va por el servicio `train`, como la inferencia.
+evaluate:
+	docker compose run --rm train python -m src.evaluate --config $(CONFIG)
 
 test:
 	$(RUNNER) python -m pytest -q --cov=src --cov=api --cov-report=term-missing --cov-fail-under=80
