@@ -58,8 +58,17 @@ class TestReadJsonl:
 
         rows, problems = read_jsonl(path)
 
-        assert rows == [{"a": 1}, {"a": 2}]
+        assert [row.value for row in rows] == [{"a": 1}, {"a": 2}]
         assert problems == []
+
+    def test_every_row_carries_the_line_it_came_from(self, tmp_path):
+        """Una línea en blanco no es una fila, así que la posición deja de ser la línea."""
+        path = tmp_path / "d.jsonl"
+        path.write_text('{"a": 1}\n\n{"a": 2}\n', encoding="utf-8")
+
+        rows, _ = read_jsonl(path)
+
+        assert [row.line for row in rows] == [1, 3]
 
     def test_reports_the_line_of_broken_json(self, tmp_path):
         path = tmp_path / "d.jsonl"
@@ -67,7 +76,7 @@ class TestReadJsonl:
 
         rows, problems = read_jsonl(path)
 
-        assert rows == [{"a": 1}, None]
+        assert [row.value for row in rows] == [{"a": 1}, None]
         assert [(p.line, p.kind) for p in problems] == [(2, KIND_JSON)]
 
     def test_a_line_that_is_not_an_object(self, tmp_path):
@@ -259,6 +268,29 @@ class TestValidateFile:
         assert report.problem_count == 2
         assert [(p.line, p.kind) for p in report.problems] == [(2, KIND_JSON), (3, KIND_UNKNOWN_FORMAT)]
         assert report.rows == 3
+
+    def test_a_blank_line_does_not_shift_the_lines_that_follow(self, tmp_path):
+        """El informe manda al usuario a una línea; si es la equivocada, no sirve."""
+        path = tmp_path / "train.jsonl"
+        path.write_text(
+            json.dumps(GOOD_ROWS[0]) + "\n\n" + json.dumps({"texto": "suelto"}) + "\n",
+            encoding="utf-8",
+        )
+
+        report = validate_file(path)
+
+        assert [(p.line, p.kind) for p in report.problems] == [(3, KIND_UNKNOWN_FORMAT)]
+
+    def test_duplicates_after_a_blank_line_name_their_real_lines(self, tmp_path):
+        path = tmp_path / "train.jsonl"
+        path.write_text(
+            json.dumps(GOOD_ROWS[0]) + "\n\n" + json.dumps(GOOD_ROWS[0]) + "\n",
+            encoding="utf-8",
+        )
+
+        report = validate_file(path)
+
+        assert report.duplicates == [{"lines": [1, 3], "count": 2}]
 
     def test_an_unexpected_shape_is_reported_instead_of_crashing(self, tmp_path):
         report = validate_file(write_jsonl(tmp_path, [{"messages": 5}]))

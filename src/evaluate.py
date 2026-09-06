@@ -117,7 +117,9 @@ def load_examples(path: Path, system_prompt: str | None = None) -> tuple[list[Ex
     rows, problems = read_jsonl(path)
     skipped = len(problems)
     examples: list[Example] = []
-    for index, row in enumerate(align_schema(rows)):
+    # La línea que trae cada fila, no su posición: las líneas en blanco no son
+    # filas, así que a partir de la primera las dos dejan de coincidir.
+    for source, row in zip(rows, align_schema([row.value for row in rows]), strict=True):
         if row is None:
             continue
         try:
@@ -125,7 +127,7 @@ def load_examples(path: Path, system_prompt: str | None = None) -> tuple[list[Ex
         except (DatasetRowError, ValueError, TypeError, AttributeError):
             skipped += 1
             continue
-        examples.append(Example(index + 1, converted["prompt"], converted["completion"]))
+        examples.append(Example(source.line, converted["prompt"], converted["completion"]))
     return examples, skipped
 
 
@@ -343,7 +345,13 @@ def main(argv: list[str] | None = None) -> int:
     for sample in result.samples:
         console.print(f"\n[bold]Prompt:[/bold] {sample['prompt']}")
         console.print(f"[dim]Referencia:[/dim] {sample['reference']}")
-        console.print(f"[bold green]Generado:[/bold green] {sample['generated']}")
+        # Una muestra que no se pudo generar trae "error" en vez de "generated".
+        # Indexar sin mirar reventaba con KeyError al final de una evaluación
+        # entera: se pierde la métrica, que es justo lo caro de calcular.
+        if "error" in sample:
+            console.print(f"[bold red]Sin generar:[/bold red] {sample['error']}")
+        else:
+            console.print(f"[bold green]Generado:[/bold green] {sample['generated']}")
     console.print(f"\nMétricas escritas en {destination}")
     return 0
 

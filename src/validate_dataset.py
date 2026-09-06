@@ -108,6 +108,14 @@ class FileReport:
         }
 
 
+@dataclass(frozen=True)
+class SourceRow:
+    """Una fila del fichero, con la línea física en la que estaba escrita."""
+
+    line: int
+    value: dict[str, Any] | None
+
+
 def _classify(exc: Exception) -> str:
     for error_type, kind in _ERROR_KINDS:
         if isinstance(exc, error_type):
@@ -128,13 +136,19 @@ def detect_format(row: dict[str, Any]) -> str:
     return "desconocido"
 
 
-def read_jsonl(path: Path) -> tuple[list[dict[str, Any] | None], list[RowProblem]]:
+def read_jsonl(path: Path) -> tuple[list[SourceRow], list[RowProblem]]:
     """Lee el JSONL devolviendo las filas y los problemas de formato del propio fichero.
 
     Una línea que no es JSON, o que es JSON pero no un objeto, se marca como
-    problema y queda como `None` para no descuadrar la numeración.
+    problema y queda como `None`, para que siga contando como fila.
+
+    Cada fila viaja con la línea física de la que salió en vez de con su
+    posición en la lista. Las líneas en blanco no son filas y no se devuelven,
+    así que deducir la línea de la posición desplazaba todo lo que hubiera
+    después de la primera: los errores y los duplicados se señalaban contra
+    líneas anteriores y quien mira el informe iba al dato equivocado.
     """
-    rows: list[dict[str, Any] | None] = []
+    rows: list[SourceRow] = []
     problems: list[RowProblem] = []
     with path.open("r", encoding="utf-8") as handle:
         for number, raw in enumerate(handle, start=1):
@@ -143,16 +157,16 @@ def read_jsonl(path: Path) -> tuple[list[dict[str, Any] | None], list[RowProblem
             try:
                 value = json.loads(raw)
             except json.JSONDecodeError as exc:
-                rows.append(None)
+                rows.append(SourceRow(number, None))
                 problems.append(RowProblem(number, KIND_JSON, f"no es JSON válido: {exc.msg}"))
                 continue
             if not isinstance(value, dict):
-                rows.append(None)
+                rows.append(SourceRow(number, None))
                 problems.append(
                     RowProblem(number, KIND_NOT_AN_OBJECT, f"la línea es {type(value).__name__}, no un objeto")
                 )
                 continue
-            rows.append(value)
+            rows.append(SourceRow(number, value))
     return rows, problems
 
 
@@ -245,8 +259,8 @@ def validate_file(
     lengths: list[int] = []
     seen: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
 
-    for index, row in enumerate(align_schema(rows)):
-        line = index + 1
+    for source, row in zip(rows, align_schema([row.value for row in rows]), strict=True):
+        line = source.line
         if row is None:
             continue
         report.formats[detect_format(row)] += 1

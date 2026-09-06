@@ -345,6 +345,39 @@ class TestCommand:
         assert "UnknownFormat" in rows["2"]["error"]
         assert rows["1"]["output"]
 
+    def test_an_unreadable_row_is_not_written_again_on_every_resume(self, batch_infer, tmp_path):
+        """`_write_failures` promete no repetirlas, y `already_done` las excluía.
+
+        Reanudar es volver a ejecutar sobre la misma salida. Una fila que no es
+        una petición no lo será tampoco la próxima vez, así que reintentarla no
+        reintenta nada: sólo añade la misma línea al fichero una vez por
+        ejecución, sin final.
+        """
+        path = tmp_path / "in.jsonl"
+        path.write_text('{"prompt": "Uno"}\n{"nada": 1}\n', encoding="utf-8")
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+        argv = ["--config", str(config), "--input", str(path), "--output", str(output), "--quiet"]
+
+        assert batch_infer.main(argv) == 1
+        assert batch_infer.main(argv) == 1
+
+        assert [row["id"] for row in read_jsonl(output)] == ["1", "2"]
+
+    def test_a_run_time_failure_is_still_retried_on_resume(self, batch_infer, tmp_path, ml_stubs):
+        """Lo contrario: un OOM pasajero tiene que volver a intentarse."""
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS[:1])
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+        output.write_text(json.dumps({"id": "a", "error": "OOM: sin memoria"}) + "\n", encoding="utf-8")
+        argv = ["--config", str(config), "--input", str(tmp_path / "in.jsonl"), "--output", str(output), "--quiet"]
+
+        assert batch_infer.main(argv) == 0
+
+        rows = read_jsonl(output)
+        assert [row["id"] for row in rows] == ["a", "a"]
+        assert rows[-1]["output"]
+
     def test_the_tokenizer_pads_on_the_left(self, batch_infer, tmp_path, ml_stubs):
         ml_stubs.tokenizer.padding_side = "right"
         write_jsonl(tmp_path / "in.jsonl", REQUESTS)

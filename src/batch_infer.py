@@ -43,6 +43,11 @@ from src.oom import free_cuda_cache, oom_exception_types
 
 OOM_ERRORS = oom_exception_types()
 
+# Marca en una línea de error de la salida: la fila no se pudo leer y no se
+# leerá mejor la próxima vez. Distingue eso de un fallo de ejecución -un OOM,
+# un prompt que no cabe con este presupuesto- que sí merece reintentarse.
+PERMANENT = "permanent"
+
 
 @dataclass
 class Row:
@@ -117,7 +122,11 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
                     raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
                 requests.append(row_to_request(value, line))
             except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:
-                failures.append({"id": str(line), "error": f"{type(exc).__name__}: {exc}"})
+                # Permanente: la fila no es una petición, y ninguna otra
+                # ejecución la va a leer mejor. Sin la marca, --resume la
+                # excluye de los ids hechos, la vuelve a escribir y el fichero
+                # de salida crece una línea idéntica por reanudación.
+                failures.append({"id": str(line), "error": f"{type(exc).__name__}: {exc}", PERMANENT: True})
     return requests, failures
 
 
@@ -133,6 +142,11 @@ def already_done(path: Path) -> set[str]:
     definitivo y el reintento no reintentaba nada. Al repetirlas el fichero
     acaba con las dos líneas del mismo id, la del error y la buena; quien lo
     lea se queda con la última de cada id.
+
+    La excepción son los errores marcados como permanentes: una línea de
+    entrada que no es una petición no lo será tampoco en la reanudación
+    siguiente, así que repetirla no reintenta nada y sólo hace crecer el
+    fichero con la misma línea una vez por ejecución.
     """
     if not path.is_file():
         return set()
@@ -145,7 +159,9 @@ def already_done(path: Path) -> set[str]:
                 value = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            if isinstance(value, dict) and value.get("id") is not None and value.get("error") is None:
+            if not isinstance(value, dict) or value.get("id") is None:
+                continue
+            if value.get("error") is None or value.get(PERMANENT) is True:
                 done.add(str(value["id"]))
     return done
 

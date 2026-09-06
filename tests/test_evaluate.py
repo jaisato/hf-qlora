@@ -249,6 +249,33 @@ class TestCommand:
         assert len(report["samples"]) == 1
         assert "Generado" in capsys.readouterr().out
 
+    def test_a_sample_that_could_not_be_generated_is_rendered_not_crashed_on(
+        self, evaluate_module, tmp_path, capsys, monkeypatch
+    ):
+        """Una muestra fallida trae "error" y no "generated".
+
+        Indexar `generated` sin mirar reventaba con KeyError al imprimir el
+        informe, después de haber calculado la pérdida y la perplejidad de todo
+        el fichero: se perdía justo lo caro por no poder enseñar una muestra.
+        """
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+        original = evaluate_module.evaluate
+
+        def with_a_failed_sample(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result.samples = [{"prompt": "P", "reference": "R", "error": "no cabe en el contexto"}]
+            return result
+
+        monkeypatch.setattr(evaluate_module, "evaluate", with_a_failed_sample)
+
+        code = evaluate_module.main(["--config", str(config), "--samples", "1", "--output", str(tmp_path / "m.json")])
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "no cabe en el contexto" in out
+        assert "Generado" not in out
+
     def test_missing_eval_file_exits_two(self, evaluate_module, tmp_path, capsys):
         config = write_config(tmp_path)
 
