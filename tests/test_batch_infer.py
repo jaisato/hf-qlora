@@ -89,6 +89,18 @@ class TestRowToRequest:
             # fichero antes de generar nada.
             {"messages": ["hola"]},
             {"messages": [{"role": "user", "content": "Uno"}, "y otro"]},
+            # Un mensaje sin texto. `str(None)` es la palabra "None" y un
+            # content ausente se rellenaba con "", así que estas filas se
+            # generaban -a partir de esa palabra, o de nada- y la respuesta
+            # salía con el mismo aspecto que cualquier otra.
+            {"messages": [{"role": "user", "content": None}]},
+            {"messages": [{"role": "user"}]},
+            {"messages": [{"role": "user", "content": "   "}]},
+            {"messages": [{"role": "user", "content": 42}]},
+            {"messages": [{"role": "user", "content": "Uno"}, {"role": "assistant", "content": None}]},
+            # Y uno sin papel: "None" no es un rol, y decirlo aquí es más claro
+            # que dejarlo caer en la validación de la secuencia.
+            {"messages": [{"content": "Hola"}]},
         ],
     )
     def test_rows_that_are_not_a_request(self, batch_infer, row):
@@ -102,7 +114,7 @@ class TestRowToRequest:
         [
             [{"role": "assistant", "content": "Hola"}],
             # Sólo system: no hay turno de usuario al que responder.
-            [{"role": "system"}],
+            [{"role": "system", "content": "Eres un asistente."}],
             # Varios system, y uno en medio. Validar los papeles después de
             # apartarlos dejaba pasar las dos: la conversación se
             # reinterpretaba en silencio quedándose con el último system,
@@ -135,6 +147,25 @@ class TestReadingAndResuming:
 
         assert [request.id for request in requests] == ["1"]
         assert [failure["id"] for failure in failures] == ["2", "3", "4"]
+
+    def test_a_rejected_row_keeps_the_id_it_declared(self, batch_infer, tmp_path):
+        """Un fallo se casa con su petición por el mismo id que una respuesta.
+
+        Iba siempre el número de línea, así que un fallo era la única salida
+        que no se podía casar con la entrada que lo produjo - y, al reanudar
+        sobre una entrada reordenada, la marca de "ya visto" saltaba otra fila.
+        """
+        path = tmp_path / "in.jsonl"
+        path.write_text(
+            '{"id": "buena", "prompt": "Uno"}\n{"id": "vacia", "messages": [{"role": "user"}]}\n{"sin": "id"}\n',
+            encoding="utf-8",
+        )
+
+        requests, failures = batch_infer.read_requests(path)
+
+        assert [request.id for request in requests] == ["buena"]
+        assert [failure["id"] for failure in failures] == ["vacia", "3"]
+        assert all(failure[batch_infer.PERMANENT] for failure in failures)
 
     def test_already_done_reads_the_ids_of_the_output(self, batch_infer, tmp_path):
         path = write_jsonl(tmp_path / "out.jsonl", [{"id": "a", "output": "x"}, {"id": 2, "output": "y"}])

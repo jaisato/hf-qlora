@@ -362,6 +362,30 @@ class TestGenerationFailures:
             monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: "ok")
             assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
 
+    def test_a_generation_still_holding_the_model_is_a_503(self, client, app_module, monkeypatch):
+        """El turno se suelta en un `finally`; el modelo lo suelta el hilo.
+
+        Cuando el `join` con plazo se cumple sin que la generación anterior
+        haya terminado, la siguiente encuentra el modelo tomado. Es una
+        ocupación transitoria del servidor, así que 503 con Retry-After, y
+        nunca una segunda generación en paralelo sobre el mismo modelo.
+        """
+        from src.infer import GenerationBusy
+
+        def busy(*a, **kw):
+            raise GenerationBusy("Otra generación sigue ocupando el modelo tras 60s")
+
+        monkeypatch.setattr(app_module, "generate_text", busy)
+        r = client.post("/generate", json={"prompt": "hola"})
+
+        assert r.status_code == 503, r.text
+        assert r.headers["Retry-After"]
+        assert "ocupado" in r.json()["detail"]
+
+        # Y el turno queda libre, como en cualquier otro fallo.
+        monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: "ok")
+        assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+
     def test_host_memory_errors_are_a_503_too(self, client, app_module, monkeypatch):
         def boom(*a, **kw):
             raise MemoryError()

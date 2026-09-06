@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -101,6 +102,55 @@ def sampling_kwargs(
     }
 
 
+GENERATION_JOIN_TIMEOUT_S = 30.0
+"""Cuánto espera el generador a que su hilo termine tras pedirle que pare."""
+
+GENERATION_HANDOVER_TIMEOUT_S = 60.0
+"""Cuánto espera una generación a que la anterior suelte el modelo.
+
+Sólo llega a esperar si la anterior se quedó corriendo después de que su
+llamador se diera por servido, que es justo lo que este candado impide que pase
+inadvertido. Pasado el plazo se avisa en vez de entrar igualmente.
+"""
+
+_MODEL_IN_USE = threading.Lock()
+"""Un `generate` a la vez en este proceso.
+
+El turno de generación de la API es un semáforo que se suelta en un `finally`,
+y `stream_tokens` volvía de ese `finally` en cuanto el `join` con plazo se
+cumplía -aunque el hilo siguiera dentro de `model.generate`-. La petición
+siguiente tomaba entonces el turno y entraba al mismo modelo en paralelo con
+una generación que no había terminado: salida mezclada, o un error de CUDA,
+según lo que alcanzase primero. El turno no puede garantizarlo porque no sabe
+nada del hilo; este candado sí, porque lo toma el propio hilo que genera y no
+lo suelta hasta salir.
+"""
+
+
+class GenerationBusy(RuntimeError):
+    """La generación anterior no ha soltado el modelo a tiempo."""
+
+
+@contextmanager
+def _model_in_use(timeout: float | None = None) -> Iterator[None]:
+    """Toma el modelo para esta generación, o dice por qué no ha podido.
+
+    El plazo se lee al llamar, no al definir, para que un despliegue -o un
+    test- pueda cambiarlo sin tocar las llamadas.
+    """
+    timeout = GENERATION_HANDOVER_TIMEOUT_S if timeout is None else timeout
+
+    if not _MODEL_IN_USE.acquire(timeout=timeout):
+        raise GenerationBusy(
+            f"Otra generación sigue ocupando el modelo tras {timeout:.0f}s; no se lanza una segunda en paralelo."
+        )
+
+    try:
+        yield
+    finally:
+        _MODEL_IN_USE.release()
+
+
 def generate_from_prepared(
     model: Any,
     tokenizer: Any,
@@ -121,7 +171,7 @@ def generate_from_prepared(
     una respuesta terminada por el modelo podía llegar a `max_new_tokens` al
     recontarla y cerrarse con `finish_reason: "length"`.
     """
-    with torch.inference_mode():
+    with _model_in_use(), torch.inference_mode():
         output = model.generate(
             **prepared.inputs,
             **sampling_kwargs(
@@ -256,7 +306,10 @@ def stream_tokens(
 
     def _run() -> None:
         try:
-            with torch.inference_mode():
+            # Tomado dentro del hilo y soltado al salir de él: si el `join` de
+            # abajo se cumple sin que este hilo haya terminado, la generación
+            # siguiente espera aquí en vez de entrar al modelo en paralelo.
+            with _model_in_use(), torch.inference_mode():
                 model.generate(
                     **prepared.inputs,
                     **sampling_kwargs(
@@ -284,7 +337,10 @@ def stream_tokens(
                 yield text
     finally:
         stop.set()
-        worker.join(timeout=30)
+        # Un plazo, porque quien consume no puede quedarse colgado de un hilo
+        # que no reacciona; que se cumpla no significa que la generación haya
+        # terminado, y por eso el modelo lo guarda el hilo y no este `join`.
+        worker.join(timeout=GENERATION_JOIN_TIMEOUT_S)
 
     if failures:
         raise failures[0]

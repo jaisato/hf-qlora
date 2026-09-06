@@ -96,6 +96,49 @@ class TestStreamTokens:
         with pytest.raises(ml_stubs.torch.cuda.OutOfMemoryError):
             list(infer.stream_tokens(model, tokenizer, prepared))
 
+    def test_a_generation_still_running_holds_the_model_for_the_next_one(self, infer, monkeypatch):
+        """El turno de la API se suelta en un `finally`; el modelo no.
+
+        `stream_tokens` volvía de ese `finally` en cuanto el `join` con plazo
+        se cumplía, aunque el hilo siguiera dentro de `model.generate`, y la
+        petición siguiente tomaba el turno y entraba al mismo modelo en
+        paralelo. El candado lo toma el propio hilo que genera, así que la
+        siguiente espera a que salga de verdad.
+        """
+        monkeypatch.setattr(infer, "GENERATION_HANDOVER_TIMEOUT_S", 0.2)
+        model, tokenizer = FakeModel(new_tokens=[1, 2]), FakeTokenizer()
+        prepared = infer.prepare_prompt(model, tokenizer, prompt="hola", max_new_tokens=8)
+        holding = threading.Event()
+        release = threading.Event()
+        streaming_generate = model.generate
+
+        def slow_generate(**kwargs):
+            holding.set()
+            assert release.wait(timeout=10)
+            return streaming_generate(**kwargs)
+
+        model.generate = slow_generate
+        stream = infer.stream_tokens(model, tokenizer, prepared)
+        worker = threading.Thread(target=lambda: list(stream), daemon=True)
+        worker.start()
+        assert holding.wait(timeout=10), "la primera generación tiene el modelo"
+
+        # La segunda no entra mientras la primera no lo suelte.
+        try:
+            with pytest.raises(infer.GenerationBusy):
+                infer.generate_from_prepared(model, tokenizer, prepared, max_new_tokens=1)
+        finally:
+            release.set()
+            worker.join(timeout=10)
+
+    def test_the_model_is_free_again_once_the_generation_ends(self, infer):
+        model, tokenizer = FakeModel(new_tokens=[1]), FakeTokenizer()
+        prepared = infer.prepare_prompt(model, tokenizer, prompt="hola", max_new_tokens=8)
+
+        list(infer.stream_tokens(model, tokenizer, prepared))
+
+        assert infer.generate_from_prepared(model, tokenizer, prepared, max_new_tokens=1) == "1"
+
     def test_the_budget_is_checked_before_streaming_starts(self, infer):
         from src.chat import ContextBudgetExceeded
 

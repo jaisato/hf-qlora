@@ -334,8 +334,12 @@ python -m src.batch_infer --config configs/qwen15b_8gb.yaml \
 
 Cada línea de entrada puede traer `prompt`, `instruction` (+`input`) o
 `messages`, con un `id` opcional (si no lo hay, el id es el número de línea).
-Cada línea de salida es `{"id", "prompt", "output"}`, o `{"id", "error"}` si esa
-petición no se pudo atender.
+En `messages`, cada mensaje tiene que traer `role` y un `content` de texto no
+vacío: sin esa comprobación, un `content` nulo o ausente se generaba a partir de
+la palabra «None» o de nada, y la respuesta salía con el mismo aspecto que
+cualquier otra. Cada línea de salida es `{"id", "prompt", "output"}`, o
+`{"id", "error"}` si esa petición no se pudo atender —con el mismo `id` que
+declaró la fila, para poder casar cada salida con su entrada.
 
 - **Reanudable**: la salida se escribe según se genera y al volver a lanzarlo se
   saltan los `id` que ya están en el fichero. Un proceso muerto a mitad no

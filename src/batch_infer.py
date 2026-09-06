@@ -63,6 +63,18 @@ def _clean(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
+def identifier_of(value: Any, line: int) -> str:
+    """El id que la fila declaró, o su número de línea si no trae ninguno.
+
+    Uno solo, para la petición y para el fallo: es lo que permite casar cada
+    línea de salida con la de entrada que la produjo.
+    """
+    if isinstance(value, dict) and value.get("id") is not None:
+        return str(value["id"])
+
+    return str(line)
+
+
 def row_to_request(row: dict[str, Any], line: int) -> Row:
     """Normaliza una fila de entrada a `(id, conversación)`.
 
@@ -74,7 +86,7 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
         UnknownFormat: si la fila no trae ninguna de ellas.
         InvalidConversation: si `messages` no alterna papeles.
     """
-    identifier = str(row.get("id") if row.get("id") is not None else line)
+    identifier = identifier_of(row, line)
 
     messages = row.get("messages")
     if messages is not None:
@@ -87,9 +99,24 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
             # vez de quedarse en la lista de fallos como cualquier otra.
             raise UnknownFormat("cada elemento de messages tiene que ser un objeto con role y content.")
 
-        sent: list[Message] = [
-            {"role": str(message.get("role")), "content": str(message.get("content", ""))} for message in messages
-        ]
+        sent: list[Message] = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content")
+
+            if not isinstance(role, str) or not role.strip():
+                raise UnknownFormat("cada mensaje tiene que traer un role.")
+
+            # `str(None)` es la cadena "None", y `.get("content", "")` convierte
+            # un content ausente en "". Un mensaje sin texto se generaba
+            # entonces a partir de la palabra "None" o de nada en absoluto, y la
+            # respuesta salía con el mismo aspecto que cualquier otra: ni la
+            # fila decía lo que se generó ni el fichero de salida decía que algo
+            # hubiera ido mal.
+            if not isinstance(content, str) or not content.strip():
+                raise UnknownFormat("cada mensaje tiene que traer un content de texto no vacío.")
+
+            sent.append({"role": role, "content": content})
         # Sobre la secuencia tal cual llegó, como en la API: validarla después
         # de quitar los system deja pasar una fila con varios, o con uno en
         # medio, que se reinterpreta en silencio quedándose con el último.
@@ -116,17 +143,26 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
         for line, raw in enumerate(handle, start=1):
             if not raw.strip():
                 continue
+            value: Any = None
             try:
                 value = json.loads(raw)
                 if not isinstance(value, dict):
                     raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
                 requests.append(row_to_request(value, line))
             except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:
+                # Con el id que la fila declaró, igual que una respuesta buena.
+                # Antes iba siempre el número de línea, de modo que un fallo era
+                # la única salida que no se podía casar con la petición que lo
+                # produjo -y, al reanudar sobre una entrada reordenada, la marca
+                # de "ya visto" saltaba la fila equivocada.
+                #
                 # Permanente: la fila no es una petición, y ninguna otra
                 # ejecución la va a leer mejor. Sin la marca, --resume la
                 # excluye de los ids hechos, la vuelve a escribir y el fichero
                 # de salida crece una línea idéntica por reanudación.
-                failures.append({"id": str(line), "error": f"{type(exc).__name__}: {exc}", PERMANENT: True})
+                failures.append(
+                    {"id": identifier_of(value, line), "error": f"{type(exc).__name__}: {exc}", PERMANENT: True}
+                )
     return requests, failures
 
 

@@ -37,6 +37,7 @@ from src.chat import (
     validate_conversation_roles,
 )
 from src.infer import (
+    GenerationBusy,
     PreparedPrompt,
     StreamUsage,
     generate_from_prepared,
@@ -335,6 +336,16 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
         # `generate_text` con el tokenizador delante. Es culpa de la petición,
         # así que 422 y no 500, y el mensaje dice cuánto sobra.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GenerationBusy as exc:
+        # La generación anterior sigue dentro del modelo. Transitorio y del
+        # servidor, como cualquier otra ocupación: 503 con Retry-After, nunca
+        # una segunda generación en paralelo sobre el mismo modelo.
+        log.warning("%s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="El modelo está ocupado; inténtalo de nuevo.",
+            headers={"Retry-After": RETRY_AFTER_BUSY_S},
+        ) from exc
     except OOM_ERRORS as exc:
         # Sin memoria en el dispositivo. Se libera la caché del asignador para
         # que la petición siguiente no herede la fragmentación, y se responde
@@ -445,6 +456,10 @@ async def _stream_generation(
         )
         async for delta in _aiter(tokens):
             yield sse_event({"delta": delta})
+        yield SSE_DONE
+    except GenerationBusy as exc:
+        log.warning("%s", exc)
+        yield sse_event({"error": "El modelo está ocupado; inténtalo de nuevo.", "code": 503})
         yield SSE_DONE
     except OOM_ERRORS as exc:
         # A mitad de flujo ya no se puede cambiar el código de respuesta (los
@@ -602,6 +617,10 @@ async def _stream_chat_completion(
             completion_id, created, model_name, {}, _finish_reason(usage.completion_tokens, req.max_new_tokens)
         )
         yield SSE_DONE
+    except GenerationBusy as exc:
+        log.warning("%s", exc)
+        yield sse_event({"error": {"message": "El modelo está ocupado; inténtalo de nuevo.", "code": 503}})
+        yield SSE_DONE
     except OOM_ERRORS as exc:
         free_cuda_cache()
         log.warning("Sin memoria durante el streaming (%s); caché de CUDA liberada.", type(exc).__name__)
@@ -663,6 +682,9 @@ async def chat_completions(body: ChatCompletionRequest) -> Any:
         )
     except ContextBudgetExceeded as exc:
         return _openai_error(422, str(exc))
+    except GenerationBusy as exc:
+        log.warning("%s", exc)
+        return _openai_error(503, "El modelo está ocupado; inténtalo de nuevo.", {"Retry-After": RETRY_AFTER_BUSY_S})
     except OOM_ERRORS as exc:
         free_cuda_cache()
         log.warning("Sin memoria al generar (%s); caché de CUDA liberada.", type(exc).__name__)
