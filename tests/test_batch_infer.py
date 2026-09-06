@@ -168,13 +168,16 @@ class TestReadingAndResuming:
         assert [failure["id"] for failure in failures] == ["vacia", "3"]
         assert all(failure[batch_infer.PERMANENT] for failure in failures)
 
-    def test_two_rows_under_one_id_are_a_failure_rather_than_two_requests(self, batch_infer, tmp_path):
+    def test_every_row_of_a_duplicated_id_is_rejected(self, batch_infer, tmp_path):
         """`done_ids` no puede distinguirlas.
 
-        Completada la primera, la reanudación daba las dos por hechas y la
-        segunda petición no se generaba nunca, sin decir nada. Un `id` explícito
-        que coincide con el número de línea que otra fila usa por no traer
-        ninguno es la forma fácil de tropezar con esto.
+        Completada una, la reanudación daba las dos por hechas y la otra
+        petición no se generaba nunca. Rechazando sólo la última, la salida
+        traía bajo un mismo id la respuesta de la primera y el error de la
+        segunda: quien lea el fichero quedándose con el último registro de cada
+        id ve el error en vez de la respuesta que sí se generó. Un `id`
+        explícito que coincide con el número de línea que otra fila usa por no
+        traer ninguno es la forma fácil de tropezar con esto.
         """
         path = tmp_path / "in.jsonl"
         path.write_text(
@@ -184,18 +187,16 @@ class TestReadingAndResuming:
 
         requests, failures, _ = batch_infer.read_requests(path)
 
-        assert [request.id for request in requests] == ["2", "otra"]
-        assert [failure["id"] for failure in failures] == ["2"]
-        assert "ya lo usa otra fila" in failures[0]["error"]
-        assert failures[0][batch_infer.PERMANENT]
+        assert [request.id for request in requests] == ["otra"]
+        assert sorted(failure["id"] for failure in failures) == ["2", "2"]
+        assert all("lo usan varias filas" in failure["error"] for failure in failures)
 
-    def test_the_rejected_duplicate_does_not_settle_the_request_that_owns_the_id(self, batch_infer, tmp_path):
-        """La huella del id es la de la fila que se lo quedó.
+    def test_a_duplicated_id_is_retried_once_the_input_is_corrected(self, batch_infer, tmp_path):
+        """No es un error permanente: se arregla editando la entrada.
 
-        Escrita la del duplicado, su error permanente casaba con ella y
-        `--resume` daba por hecha una petición válida que nunca se generó: el
-        id constaba como resuelto por el fallo de *otra* línea, y la respuesta
-        no se producía en esta ejecución ni en ninguna posterior.
+        Marcado permanente, la reanudación siguiente daba por hecha la petición
+        ya corregida - el id constaba como resuelto por el error de una entrada
+        que ya no existe - y la respuesta no se generaba nunca.
         """
         source = tmp_path / "in.jsonl"
         source.write_text(
@@ -203,15 +204,20 @@ class TestReadingAndResuming:
             encoding="utf-8",
         )
 
-        requests, failures, sources = batch_infer.read_requests(source)
-
-        assert [request.id for request in requests] == ["2"]
-        assert failures[0][batch_infer.SOURCE] != sources["2"], "el fallo habla de la otra línea"
-
-        # Y por eso la reanudación vuelve a lanzar la petición: escrito el
-        # error permanente en la salida, el id sigue pendiente.
+        _, failures, sources = batch_infer.read_requests(source)
         out = write_jsonl(tmp_path / "out.jsonl", failures)
 
+        assert batch_infer.already_done(out, sources) == set()
+
+        # Corregida: la fila sin id se le pone uno, y la petición se genera.
+        source.write_text(
+            '{"id": "2", "prompt": "Uno"}\n{"id": "3", "prompt": "Dos"}\n',
+            encoding="utf-8",
+        )
+        requests, failures, sources = batch_infer.read_requests(source)
+
+        assert [request.id for request in requests] == ["2", "3"]
+        assert failures == []
         assert batch_infer.already_done(out, sources) == set()
 
     def test_already_done_reads_the_ids_of_the_output(self, batch_infer, tmp_path):

@@ -208,6 +208,57 @@ class TestEvaluate:
         # El system prompt viaja por su vía, no como un turno más del historial.
         assert model.generate_calls
 
+    def test_a_sample_that_runs_out_of_memory_does_not_lose_the_metrics(self, evaluate_module, monkeypatch):
+        """Generar reserva una caché KV que crece con cada token nuevo.
+
+        Puede agotar la GPU aunque todos los pasos hacia delante hayan cabido, y
+        saliendo de `evaluate()` se llevaba por delante la evaluación
+        cuantitativa entera, ya calculada: `main()` no llegaba a escribir
+        metrics.json y la caché de CUDA se quedaba sin liberar. Es el fallo de
+        una muestra, como el presupuesto de contexto.
+        """
+        examples = [
+            evaluate_module.Example(
+                index,
+                [{"role": "user", "content": f"Pregunta {index}"}],
+                [{"role": "assistant", "content": "Respuesta"}],
+            )
+            for index in (1, 2)
+        ]
+        freed = []
+        monkeypatch.setattr(evaluate_module, "free_cuda_cache", lambda: freed.append(True))
+
+        def out_of_memory(*_args, **_kwargs):
+            raise MemoryError("CUDA out of memory")
+
+        monkeypatch.setattr(evaluate_module, "_sample", out_of_memory)
+
+        result = evaluate_module.evaluate(FakeModel(), FakeTokenizer(), examples, samples=2)
+
+        assert result.examples == 2, "la pérdida de todo el fichero sigue ahí"
+        assert result.loss == pytest.approx(result.loss_sum / result.completion_tokens)
+        assert len(result.samples) == 2
+        assert all("CUDA out of memory" in sample["error"] for sample in result.samples)
+        assert all("generated" not in sample for sample in result.samples)
+        assert freed == [True, True], "y la caché se libera en cada fallo"
+
+    def test_a_sample_failure_that_is_not_a_memory_error_still_propagates(self, evaluate_module, monkeypatch):
+        examples = [
+            evaluate_module.Example(
+                1,
+                [{"role": "user", "content": "Pregunta"}],
+                [{"role": "assistant", "content": "Respuesta"}],
+            )
+        ]
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("el tokenizador no sabe de esto")
+
+        monkeypatch.setattr(evaluate_module, "_sample", broken)
+
+        with pytest.raises(RuntimeError):
+            evaluate_module.evaluate(FakeModel(), FakeTokenizer(), examples, samples=1)
+
 
 class TestCommand:
     def test_writes_metrics_next_to_the_adapter(self, evaluate_module, tmp_path, capsys):

@@ -160,13 +160,28 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
     lo que permite reintentar una fila corregida: el id por sí solo no dice si
     la línea que hay hoy es la misma que falló.
 
-    Un id repetido es una fila con problemas, no la segunda de dos peticiones:
-    `done_ids` no puede distinguirlas, así que completada una la reanudación
-    saltaría las dos.
+    Un id repetido no es la segunda de dos peticiones: `done_ids` no puede
+    distinguirlas, así que completada una la reanudación saltaría las dos. Se
+    rechaza **el grupo entero**, la fila que lo cogió primero incluida. Sólo la
+    última se rechazaba, y entonces la salida traía bajo un mismo id la
+    respuesta de la primera y el error de la segunda: quien lea el fichero
+    quedándose con el último registro de cada id -que es como se lee- ve el
+    error en lugar de la respuesta que sí se generó.
+
+    Esos rechazos no van marcados como permanentes, al contrario que el resto:
+    un id duplicado es justo el fallo que se arregla editando la entrada sin
+    tocar los ids, y marcado permanente la reanudación siguiente daría por
+    hecha la petición ya corregida. Cuesta una línea de error repetida por
+    ejecución mientras el duplicado siga ahí.
     """
-    requests: list[Row] = []
+    accepted: dict[str, Row] = {}
     failures: list[dict[str, Any]] = []
     sources: dict[str, str] = {}
+    # El rechazo que le tocaría a cada fila aceptada si su id resultara no ser
+    # único, y los ids que efectivamente se han repetido.
+    disputable: dict[str, dict[str, Any]] = {}
+    duplicated: set[str] = set()
+
     with path.open("r", encoding="utf-8") as handle:
         for line, raw in enumerate(handle, start=1):
             if not raw.strip():
@@ -181,18 +196,23 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 # Un id identifica una petición, y sólo una. Puede repetirse sin
                 # querer -dos filas con el mismo `id`, o un `id` explícito que
                 # coincide con el número de línea que otra fila usa por no traer
-                # ninguno- y entonces `done_ids` no distingue cuál está hecha:
-                # completada la primera, la reanudación saltaba las dos y la
-                # segunda petición no se generaba nunca, sin decir nada. Se
-                # rechaza la fila en vez de sobrescribir la anterior.
+                # ninguno- y entonces `done_ids` no distingue cuál está hecha.
                 if request.id in sources:
+                    duplicated.add(request.id)
                     raise UnknownFormat(
-                        f"el id {request.id!r} ya lo usa otra fila; los ids tienen que ser únicos "
+                        f"el id {request.id!r} lo usan varias filas; los ids tienen que ser únicos "
                         "(una fila sin `id` usa su número de línea)"
                     )
 
-                requests.append(request)
+                accepted[request.id] = request
                 sources[request.id] = digest(raw)
+                disputable[request.id] = _rejection(
+                    request.id,
+                    f"UnknownFormat: el id {request.id!r} lo usan varias filas; los ids tienen que ser "
+                    "únicos (una fila sin `id` usa su número de línea)",
+                    digest(raw),
+                    permanent=False,
+                )
             except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:
                 # Con el id que la fila declaró, igual que una respuesta buena.
                 # Antes iba siempre el número de línea, de modo que un fallo era
@@ -203,32 +223,40 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 # Permanente: la fila no es una petición, y ninguna otra
                 # ejecución la va a leer mejor. Sin la marca, --resume la
                 # excluye de los ids hechos, la vuelve a escribir y el fichero
-                # de salida crece una línea idéntica por reanudación.
+                # de salida crece una línea idéntica por reanudación. La
+                # excepción es el id duplicado, que sí se arregla editando la
+                # entrada.
                 identifier = identifier_of(value, line)
                 source = digest(raw)
 
                 # La huella de `sources` es la de la fila que se quedó con el
-                # id, y una fila rechazada por duplicar uno no se lo quita a la
-                # que ya lo tenía. Sobrescribiéndola, el error permanente de la
-                # segunda fila casaba con la huella de la primera y `--resume`
-                # daba por hecha una petición válida que nunca se generó: el id
-                # constaba como resuelto por el fallo de *otra* línea. El fallo
-                # lleva la huella de su propia línea, que es justo lo que hace
-                # que no case.
-                #
-                # Dos filas con un id no caben en un mapa por id, así que el
-                # duplicado se vuelve a escribir en cada reanudación. Cuesta una
-                # línea de error repetida; lo otro costaba la respuesta.
+                # id: una rechazada por duplicarlo no se lo quita. Sobrescrita,
+                # el error de la segunda fila casaba con la huella de la primera
+                # y `--resume` daba por hecha una petición que nunca se generó.
                 sources.setdefault(identifier, source)
                 failures.append(
-                    {
-                        "id": identifier,
-                        "error": f"{type(exc).__name__}: {exc}",
-                        PERMANENT: True,
-                        SOURCE: source,
-                    }
+                    _rejection(
+                        identifier,
+                        f"{type(exc).__name__}: {exc}",
+                        source,
+                        permanent=identifier not in duplicated,
+                    )
                 )
-    return requests, failures, sources
+
+    # El grupo entero, no sólo las repeticiones: la primera fila tampoco es una
+    # petición identificable si otra usa su id.
+    for identifier in duplicated:
+        accepted.pop(identifier, None)
+        rejected = disputable.get(identifier)
+        if rejected is not None:
+            failures.append(rejected)
+
+    return list(accepted.values()), failures, sources
+
+
+def _rejection(identifier: str, error: str, source: str, *, permanent: bool) -> dict[str, Any]:
+    """Una línea de la salida que dice por qué una fila de la entrada no se usó."""
+    return {"id": identifier, "error": error, PERMANENT: permanent, SOURCE: source}
 
 
 def already_done(path: Path, sources: Mapping[str, str] | None = None) -> set[str]:

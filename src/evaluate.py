@@ -32,6 +32,7 @@ from src.config_schema import ConfigError
 from src.data_utils import DatasetRowError, to_prompt_completion
 from src.infer import generate_text
 from src.model_loader import load_model_for_inference
+from src.oom import free_cuda_cache, is_out_of_memory
 from src.validate_dataset import align_schema, read_jsonl
 
 console = Console()
@@ -226,17 +227,33 @@ def evaluate(
         # Caber para medir la pérdida (prompt + respuesta) no es caber para
         # generar (prompt + presupuesto de tokens nuevos), así que el fallo
         # sigue siendo posible; se anota en su muestra y las demás siguen.
+        #
+        # Y la falta de memoria igual. Generar reserva una caché KV que crece
+        # con cada token nuevo, así que puede agotar la GPU aunque todos los
+        # pasos hacia delante hayan cabido - y saliendo de aquí se llevaba por
+        # delante la evaluación cuantitativa entera, ya calculada: `main()` no
+        # llegaba a escribir metrics.json y la caché de CUDA se quedaba sin
+        # liberar. Es el fallo de una muestra, como el presupuesto de contexto.
         try:
             result.samples.append(_sample(model, tokenizer, example, generation))
         except ContextBudgetExceeded as exc:
-            result.samples.append(
-                {
-                    "prompt": "\n".join(str(message.get("content", "")) for message in example.prompt),
-                    "reference": "\n".join(str(message.get("content", "")) for message in example.completion),
-                    "error": str(exc),
-                }
-            )
+            result.samples.append(_failed_sample(example, str(exc)))
+        except BaseException as exc:
+            if not is_out_of_memory(exc):
+                raise
+
+            free_cuda_cache()
+            result.samples.append(_failed_sample(example, f"{type(exc).__name__}: {exc}"))
     return result
+
+
+def _failed_sample(example: Example, error: str) -> dict[str, str]:
+    """La muestra que no se pudo generar, con lo que se sabe de ella."""
+    return {
+        "prompt": "\n".join(str(message.get("content", "")) for message in example.prompt),
+        "reference": "\n".join(str(message.get("content", "")) for message in example.completion),
+        "error": error,
+    }
 
 
 def _sample(model: Any, tokenizer: Any, example: Example, generation: dict[str, Any]) -> dict[str, str]:
