@@ -134,6 +134,28 @@ def _render(tokenizer: Any, messages: list[Message], add_generation_prompt: bool
     return list(tokenizer(text)["input_ids"])
 
 
+def encode_example(tokenizer: Any, example: Example) -> tuple[list[int], int]:
+    """Tokeniza el ejemplo entero y dice dónde acaba el prompt.
+
+    Devuelve `(tokens del ejemplo, longitud del prompt)`. La frontera se busca
+    comparando ids, no cadenas: así no hace falta suponer que la plantilla
+    renderiza el prompt como prefijo literal de la conversación completa.
+    """
+    prompt_ids = _render(tokenizer, example.prompt, add_generation_prompt=True)
+    full_ids = _render(tokenizer, [*example.prompt, *example.completion], add_generation_prompt=False)
+    return full_ids, common_prefix_length(prompt_ids, full_ids)
+
+
+def forward_loss(model: Any, full_ids: list[int], prompt_length: int) -> float:
+    """Pérdida del ejemplo con el prompt enmascarado, en un paso hacia delante."""
+    input_ids = torch.tensor([full_ids])
+    labels = torch.tensor([mask_prompt_labels(full_ids, prompt_length)])
+    device = next(model.parameters()).device
+    with torch.no_grad():
+        output = model(input_ids=input_ids.to(device), labels=labels.to(device))
+    return float(output.loss)
+
+
 def example_loss(model: Any, tokenizer: Any, example: Example) -> tuple[float, int]:
     """Pérdida media del ejemplo y cuántos tokens de respuesta la sostienen.
 
@@ -141,19 +163,11 @@ def example_loss(model: Any, tokenizer: Any, example: Example) -> tuple[float, i
     respuesta vacía, o una plantilla que no deja hueco), para que el promedio no
     lo cuente.
     """
-    prompt_ids = _render(tokenizer, example.prompt, add_generation_prompt=True)
-    full_ids = _render(tokenizer, [*example.prompt, *example.completion], add_generation_prompt=False)
-    prompt_length = common_prefix_length(prompt_ids, full_ids)
+    full_ids, prompt_length = encode_example(tokenizer, example)
     completion_tokens = len(full_ids) - prompt_length
     if completion_tokens <= 0:
         return 0.0, 0
-
-    input_ids = torch.tensor([full_ids])
-    labels = torch.tensor([mask_prompt_labels(full_ids, prompt_length)])
-    device = next(model.parameters()).device
-    with torch.no_grad():
-        output = model(input_ids=input_ids.to(device), labels=labels.to(device))
-    return float(output.loss), completion_tokens
+    return forward_loss(model, full_ids, prompt_length), completion_tokens
 
 
 def evaluate(
@@ -170,19 +184,22 @@ def evaluate(
     generation = generation or {}
 
     for example in examples:
-        loss, tokens = example_loss(model, tokenizer, example)
-        if tokens == 0:
+        full_ids, prompt_length = encode_example(tokenizer, example)
+        tokens = len(full_ids) - prompt_length
+        if tokens <= 0:
             result.skipped_broken += 1
             continue
-        if max_length and tokens + 1 > max_length:
-            # Al entrenar, un ejemplo más largo que max_length se trunca. Aquí
-            # se descarta y se dice cuántos: promediar ejemplos truncados y
-            # enteros en la misma cifra la vuelve incomparable entre datasets.
+        if max_length and len(full_ids) > max_length:
+            # Al entrenar, un ejemplo más largo que max_length se trunca -el
+            # ejemplo **entero**, prompt incluido-. Aquí se descarta y se dice
+            # cuántos: promediar ejemplos truncados y enteros en la misma cifra
+            # la vuelve incomparable entre datasets. Se comprueba antes del paso
+            # hacia delante, que es lo caro.
             result.skipped_too_long += 1
             continue
         result.examples += 1
         result.completion_tokens += tokens
-        result.loss_sum += loss * tokens
+        result.loss_sum += forward_loss(model, full_ids, prompt_length) * tokens
 
     for example in examples[:samples]:
         result.samples.append(_sample(model, tokenizer, example, generation))

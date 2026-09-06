@@ -149,6 +149,19 @@ class TestEvaluate:
         assert math.isnan(result.loss)
         assert result.to_dict()["loss"] is None
 
+    def test_the_limit_applies_to_the_whole_example_not_just_the_answer(self, evaluate_module):
+        """Lo que se trunca al entrenar es el ejemplo entero, prompt incluido."""
+        example = evaluate_module.Example(
+            1, [{"role": "user", "content": "a" * 20}], [{"role": "assistant", "content": "b"}]
+        )
+        model = FakeModel()
+
+        result = evaluate_module.evaluate(model, FakeTokenizer(), [example], max_length=5)
+
+        assert result.skipped_too_long == 1
+        # Descartado antes del paso hacia delante, que es lo caro.
+        assert model.forward_calls == []
+
     def test_examples_without_completion_tokens_are_counted_apart(self, evaluate_module):
         example = evaluate_module.Example(1, [{"role": "user", "content": "a"}], [])
 
