@@ -1,4 +1,4 @@
-.PHONY: build gpu smoke train api shell chat push merge print-config test lint lint-docker format typecheck check lock audit clean
+.PHONY: build gpu smoke train api shell chat push merge print-config validate-data test lint lint-docker format typecheck check lock audit clean
 
 CONFIG ?= configs/qwen15b_8gb.yaml
 PROMPT ?= "Explica en español qué es LoRA y para qué sirve."
@@ -39,6 +39,12 @@ merge:
 # de ML, así que corre en el servicio `tools` como el resto de comprobaciones.
 print-config:
 	$(RUNNER) python -m src.print_config --config $(CONFIG)
+
+# Revisa el dataset (formatos, filas rotas, duplicados, longitudes). Corre en el
+# contenedor `train` para tener el tokenizador y medir en tokens; con
+# `RUNNER=` y sin transformers instalado el informe sale en caracteres.
+validate-data:
+	docker compose run --rm --no-deps train python -m src.validate_dataset --config $(CONFIG)
 
 test:
 	$(RUNNER) python -m pytest -q --cov=src --cov=api --cov-report=term-missing --cov-fail-under=80

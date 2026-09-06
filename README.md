@@ -296,6 +296,38 @@ Si sólo tienes un fichero, `dataset.eval_ratio: 0.1` reserva esa fracción del
 train como evaluación. Un `eval_file` que no existe es un error, no un aviso.
 Más detalles y los errores que se detectan en `docs/DATASET_FORMAT.md`.
 
+### Revisar el dataset antes de entrenar
+
+```bash
+make validate-data CONFIG=configs/qwen15b_8gb.yaml
+# o directamente:
+python -m src.validate_dataset --config configs/qwen15b_8gb.yaml
+python -m src.validate_dataset --train-file data/train.jsonl --tokenizer none
+python -m src.validate_dataset --config configs/qwen15b_8gb.yaml --json
+```
+
+Recorre cada fila con la misma función que el entrenamiento
+(`to_prompt_completion`), después de alinear el esquema igual que hace
+`datasets`, y dice:
+
+- **distribución de formatos** (`instruction/output`, `prompt/completion`, `messages`, `desconocido`);
+- **filas que el entrenamiento no podrá convertir**, con su número de línea y el
+  motivo: JSON inválido, campos vacíos, sin turno `user`, sin turno `assistant`,
+  papeles que no alternan, columnas que no encajan con ningún formato;
+- **duplicados**, agrupados por las líneas que comparten prompt y respuesta;
+- **percentiles de longitud** (p50/p90/p95/p99) y cuántos ejemplos pasan de
+  `training.max_length`, que son los que se truncan al entrenar.
+
+Sale con código **1** si encuentra errores y **2** si no puede ni ejecutarse
+(fichero o configuración que no existen), así que sirve de puerta en un script.
+`--max-errors N` limita cuántos se detallan (el recuento sigue completo) y
+`--json` da el informe entero para procesarlo.
+
+Las longitudes se miden **en tokens** con el tokenizador del modelo base. Si no
+se puede cargar (sin `transformers`, sin caché ni red) el informe pasa a
+caracteres, lo dice, y omite la comparación con `training.max_length`: el ratio
+carácter/token depende del idioma y compararlos daría un porcentaje inventado.
+
 ## Configuración: esquema y comprobación
 
 El YAML se valida al cargarlo contra un esquema tipado (`src/config_schema.py`,
@@ -373,6 +405,7 @@ make chat PROMPT="¿Qué aprendiste del dataset?"
 make push       # publica el adaptador en el Hub
 make merge      # fusiona adaptador y modelo base
 make print-config # valida el YAML y enseña la configuración resuelta
+make validate-data # revisa el dataset antes de entrenar
 make clean      # borra outputs/, wandb/ y cachés
 ```
 
@@ -452,6 +485,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 │   ├── model_card.py          model cards desde las plantillas
 │   ├── config_schema.py       esquema pydantic del YAML
 │   ├── print_config.py        imprime la configuración resuelta
+│   ├── validate_dataset.py    revisa el dataset antes de entrenar
 │   ├── model_loader.py, data_utils.py, chat.py, config.py, oom.py, check_gpu.py
 ├── tests/                     suite ligera (sin torch) y tests/heavy (pila real, CI)
 ├── model_card_template.md     plantilla de la card del adaptador

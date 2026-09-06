@@ -5,6 +5,32 @@ from typing import Any
 Message = dict[str, Any]
 
 
+class DatasetRowError(ValueError):
+    """Una fila del dataset que no se puede convertir a prompt/completion.
+
+    Hereda de `ValueError`, que es lo que lanzaba esta conversión desde el
+    principio y lo que espera `datasets.map`. Las subclases existen para que
+    `src/validate_dataset.py` pueda contar cada problema por separado sin
+    inspeccionar el texto del mensaje.
+    """
+
+
+class EmptyField(DatasetRowError):
+    """Un campo obligatorio existe pero está vacío."""
+
+
+class NoUserTurn(DatasetRowError):
+    """El prompt no tiene ningún turno `user`: no hay pregunta que aprender a responder."""
+
+
+class NoAssistantTurn(DatasetRowError):
+    """La conversación no tiene ningún turno `assistant`: no hay respuesta que aprender."""
+
+
+class UnknownFormat(DatasetRowError):
+    """Ninguna de las combinaciones de columnas conocidas encaja con la fila."""
+
+
 def _clean(value: Any) -> str:
     if value is None:
         return ""
@@ -36,7 +62,7 @@ def _as_chat_message_list(value: Any, role: str, field: str) -> list[Message]:
         return value
     text = _clean(value)
     if not text:
-        raise ValueError(f"El campo {field} está vacío.")
+        raise EmptyField(f"El campo {field} está vacío.")
     return [{"role": role, "content": text}]
 
 
@@ -48,7 +74,7 @@ def _require_user_turn(prompt: list[Message]) -> None:
     error del dato, no algo que normalizar.
     """
     if not any(message.get("role") == "user" for message in prompt):
-        raise ValueError(
+        raise NoUserTurn(
             "La conversación no tiene ningún turno user antes de la respuesta del assistant: "
             "no hay pregunta a la que aprender a responder."
         )
@@ -59,13 +85,13 @@ def split_messages_to_prompt_completion(
     system_prompt: str | None = None,
 ) -> dict[str, Any]:
     if not messages:
-        raise ValueError("El campo messages está vacío.")
+        raise EmptyField("El campo messages está vacío.")
     last_assistant_idx = None
     for idx, msg in enumerate(messages):
         if msg.get("role") == "assistant":
             last_assistant_idx = idx
     if last_assistant_idx is None:
-        raise ValueError("El campo messages debe contener al menos un mensaje assistant.")
+        raise NoAssistantTurn("El campo messages debe contener al menos un mensaje assistant.")
 
     # The completion is the last assistant turn and nothing else. Slicing to
     # the end instead swept up any trailing turns - a conversation ending on a
@@ -110,11 +136,13 @@ def to_prompt_completion(example: dict[str, Any], system_prompt: str | None = No
     )
 
     if not instruction:
-        raise ValueError(
+        raise UnknownFormat(
             "No pude encontrar una instrucción. Usa columnas instruction/input/output, prompt/completion o messages."
         )
     if not output:
-        raise ValueError("No pude encontrar la respuesta objetivo. Usa output, response, answer, completion o target.")
+        raise UnknownFormat(
+            "No pude encontrar la respuesta objetivo. Usa output, response, answer, completion o target."
+        )
 
     user_content = f"{instruction}\n\nEntrada/contexto:\n{input_text}" if input_text else instruction
 
