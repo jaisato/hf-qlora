@@ -296,6 +296,50 @@ Si sólo tienes un fichero, `dataset.eval_ratio: 0.1` reserva esa fracción del
 train como evaluación. Un `eval_file` que no existe es un error, no un aviso.
 Más detalles y los errores que se detectan en `docs/DATASET_FORMAT.md`.
 
+## Configuración: esquema y comprobación
+
+El YAML se valida al cargarlo contra un esquema tipado (`src/config_schema.py`,
+pydantic). Una clave que no existe, un valor fuera de rango o de otro tipo
+detienen el arranque en milisegundos con un mensaje que nombra la clave, en vez
+de colarse como valor por defecto y aparecer horas después dentro del modelo:
+
+```text
+La configuración de configs/mio.yaml no es válida:
+  - training.lerning_rate: clave desconocida (revisa si es una errata)
+  - lora.r: Input should be greater than or equal to 1 (valor recibido: 0)
+  - dataset.eval_ratio: Input should be less than 1 (valor recibido: 1.5)
+```
+
+Para ver la configuración **resuelta** -con los valores por defecto ya
+aplicados y `final_adapter_dir`/`run_name` derivados, que es lo que de verdad
+va a usar el entrenamiento-:
+
+```bash
+make print-config CONFIG=configs/qwen15b_8gb.yaml
+# o, sin Docker:
+python -m src.print_config --config configs/qwen15b_8gb.yaml
+python -m src.print_config --config configs/qwen15b_8gb.yaml --section training
+python -m src.print_config --config configs/qwen15b_8gb.yaml --json
+```
+
+Secciones y claves admitidas:
+
+| Sección | Claves |
+|---------|--------|
+| (raíz) | `project_name`, `seed` |
+| `model` | `base_model_id`, `trust_remote_code`, `attn_implementation` (`sdpa`\|`eager`\|`flash_attention_2`), `use_4bit`, `bnb_4bit_quant_type` (`nf4`\|`fp4`), `bnb_4bit_use_double_quant`, `mixed_precision` (`auto`\|`bf16`\|`fp16`\|`fp32`) |
+| `dataset` | `train_file`, `eval_file`, `eval_ratio` (0 ≤ x < 1), `hf_dataset`, `hf_config`, `train_split`, `eval_split`, `max_train_samples`, `max_eval_samples`, `dataset_num_proc`, `system_prompt` |
+| `training` | `output_dir`, `final_adapter_dir`, `run_name`, `num_train_epochs`, `max_steps`, `per_device_train_batch_size`, `per_device_eval_batch_size`, `gradient_accumulation_steps`, `learning_rate`, `lr_scheduler_type`, `warmup_ratio`, `weight_decay`, `max_grad_norm`, `max_length`, `packing`, `gradient_checkpointing`, `optim`, `logging_steps`, `save_steps`, `eval_steps`, `save_total_limit`, `report_to`, `torch_empty_cache_steps`, `resume_from_checkpoint` |
+| `lora` | `r`, `alpha`, `dropout`, `bias` (`none`\|`all`\|`lora_only`), `target_modules` (lista o `all-linear`) |
+| `hub` | `push_to_hub`, `repo_id_env`, `private_env`, `commit_message`, `model_card_template` |
+| `generation` | `max_new_tokens`, `temperature`, `top_p`, `repetition_penalty` |
+
+Todas tienen valor por defecto: un YAML vacío es una configuración válida. Lo
+que el esquema **no** decide es si hay dataset — `src/infer.py` y
+`src/merge_adapter.py` leen el mismo fichero y no lo necesitan; entrenar sin
+`dataset.train_file` ni `dataset.hf_dataset` lo sigue rechazando `src/train.py`,
+antes de cargar el modelo.
+
 ## Ajustes para 8 GB VRAM
 
 El perfil recomendado usa:
@@ -328,6 +372,7 @@ make shell      # bash dentro del contenedor con GPU
 make chat PROMPT="¿Qué aprendiste del dataset?"
 make push       # publica el adaptador en el Hub
 make merge      # fusiona adaptador y modelo base
+make print-config # valida el YAML y enseña la configuración resuelta
 make clean      # borra outputs/, wandb/ y cachés
 ```
 
@@ -405,6 +450,8 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 │   ├── push_to_hub.py         publicación manual
 │   ├── hub.py                 subida al Hub con lista de exclusión
 │   ├── model_card.py          model cards desde las plantillas
+│   ├── config_schema.py       esquema pydantic del YAML
+│   ├── print_config.py        imprime la configuración resuelta
 │   ├── model_loader.py, data_utils.py, chat.py, config.py, oom.py, check_gpu.py
 ├── tests/                     suite ligera (sin torch) y tests/heavy (pila real, CI)
 ├── model_card_template.md     plantilla de la card del adaptador

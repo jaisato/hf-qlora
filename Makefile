@@ -1,4 +1,4 @@
-.PHONY: build gpu smoke train api shell chat push merge test lint lint-docker format typecheck check lock audit clean
+.PHONY: build gpu smoke train api shell chat push merge print-config test lint lint-docker format typecheck check lock audit clean
 
 CONFIG ?= configs/qwen15b_8gb.yaml
 PROMPT ?= "Explica en español qué es LoRA y para qué sirve."
@@ -34,6 +34,11 @@ push:
 
 merge:
 	docker compose run --rm train python -m src.merge_adapter --config $(CONFIG)
+
+# Valida el YAML y enseña la configuración resuelta. No necesita GPU ni la pila
+# de ML, así que corre en el servicio `tools` como el resto de comprobaciones.
+print-config:
+	$(RUNNER) python -m src.print_config --config $(CONFIG)
 
 test:
 	$(RUNNER) python -m pytest -q --cov=src --cov=api --cov-report=term-missing --cov-fail-under=80

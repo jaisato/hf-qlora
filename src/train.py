@@ -350,7 +350,7 @@ def main(argv: list[str] | None = None) -> None:
             repo_id,
             token=hub_token,
             private=hub_private,
-            commit_message=hub_cfg.get("commit_message", "End of training"),
+            commit_message=hub_cfg.get("commit_message") or "End of training",
         )
 
     console.print(f"[bold green]Entrenamiento terminado.[/bold green] Adaptador guardado en: {final_dir}")

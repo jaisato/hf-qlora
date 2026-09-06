@@ -23,15 +23,34 @@ class TestLoadConfig:
         with pytest.raises(ValueError):
             load_config(path)
 
-    def test_empty_file_is_an_empty_config(self, tmp_path):
+    def test_empty_file_resolves_to_the_defaults(self, tmp_path):
+        """Un YAML vacío ya no es un diccionario vacío: es la configuración por defecto.
+
+        `load_config` pasa por el esquema y devuelve lo resuelto, que es lo que
+        de verdad va a usar el entrenamiento (y lo que enseña `--print-config`).
+        """
         path = tmp_path / "empty.yaml"
         path.write_text("", encoding="utf-8")
-        assert load_config(path) == {}
+
+        cfg = load_config(path)
+
+        assert cfg["model"]["base_model_id"] == "Qwen/Qwen2.5-1.5B-Instruct"
+        assert cfg["training"]["final_adapter_dir"] == "outputs/run/final_adapter"
+        assert cfg["dataset"]["train_file"] is None
 
     def test_reads_nested_values(self, tmp_path):
         path = tmp_path / "cfg.yaml"
         path.write_text("model:\n  base_model_id: org/m\n", encoding="utf-8")
         assert load_config(path)["model"]["base_model_id"] == "org/m"
+
+    def test_unknown_key_is_rejected_naming_it(self, tmp_path):
+        path = tmp_path / "typo.yaml"
+        path.write_text("training:\n  lerning_rate: 0.1\n", encoding="utf-8")
+
+        with pytest.raises(ValueError) as excinfo:
+            load_config(path)
+
+        assert "training.lerning_rate" in str(excinfo.value)
 
 
 class TestShippedConfigs:

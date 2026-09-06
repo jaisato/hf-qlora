@@ -6,8 +6,11 @@ from typing import Any
 
 import yaml
 
+from src.config_schema import TrainConfig, validate_config
 
-def load_config(path: str | os.PathLike[str]) -> dict[str, Any]:
+
+def read_config_file(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Lee el YAML tal cual, sin validar. Uso interno de la carga."""
     config_path = Path(path)
     if not config_path.exists():
         raise FileNotFoundError(f"No existe el archivo de configuración: {config_path}")
@@ -16,6 +19,31 @@ def load_config(path: str | os.PathLike[str]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("La configuración YAML debe ser un objeto/diccionario.")
     return data
+
+
+def load_train_config(path: str | os.PathLike[str]) -> TrainConfig:
+    """Carga y **valida** el YAML contra el esquema (`src/config_schema.py`).
+
+    Raises:
+        FileNotFoundError: si el fichero no existe.
+        ConfigError: si alguna clave sobra, falta o está fuera de rango; el
+            mensaje nombra la sección y la clave.
+    """
+    return validate_config(read_config_file(path), source=str(path))
+
+
+def load_config(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """La configuración validada y **resuelta**, como diccionario plano.
+
+    Sigue siendo la puerta de entrada de todos los scripts, y sigue devolviendo
+    un `dict` para no reescribir cada `cfg["training"]["max_length"]` del
+    proyecto. Lo que cambia es que ahora el diccionario ha pasado por el
+    esquema: los valores tienen el tipo declarado, los que faltaban traen su
+    valor por defecto (así `--print-config` enseña lo que de verdad se va a
+    usar) y una clave desconocida es un error inmediato en vez de un valor por
+    defecto silencioso.
+    """
+    return load_train_config(path).to_dict()
 
 
 def getenv_bool(name: str, default: bool = False) -> bool:

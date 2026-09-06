@@ -49,7 +49,10 @@ def main(argv: list[str] | None = None) -> None:
         repo_id,
         token=token,
         private=private,
-        commit_message=args.commit_message or hub_cfg.get("commit_message", "Upload QLoRA adapter"),
+        # `or`, no `get(..., default)`: el esquema resuelve la configuración y
+        # deja `commit_message: None` cuando el YAML no lo trae, así que la
+        # clave existe y el valor por defecto de `get` nunca se usaría.
+        commit_message=args.commit_message or hub_cfg.get("commit_message") or "Upload QLoRA adapter",
     )
     console.print(f"[bold green]Subido:[/bold green] {result}")
 
