@@ -211,7 +211,13 @@ def main():
         gradient_accumulation_steps=int(train_cfg.get("gradient_accumulation_steps", 16)),
         learning_rate=float(train_cfg.get("learning_rate", 2e-4)),
         lr_scheduler_type=train_cfg.get("lr_scheduler_type", "cosine"),
-        warmup_ratio=float(train_cfg.get("warmup_ratio", 0.03)),
+        # transformers 5 fusionó warmup_ratio dentro de warmup_steps: el campo
+        # acepta un entero (pasos exactos) o un float en [0, 1) que se
+        # interpreta como proporción del total, que es justo lo que warmup_ratio
+        # significaba. warmup_ratio ya no existe en TrainingArguments, y como es
+        # un dataclass pasarlo sería un TypeError, no un aviso. El valor de
+        # configuración conserva su nombre para no romper los YAML existentes.
+        warmup_steps=float(train_cfg.get("warmup_ratio", 0.03)),
         weight_decay=float(train_cfg.get("weight_decay", 0.0)),
         max_grad_norm=float(train_cfg.get("max_grad_norm", 0.3)),
         optim=train_cfg.get("optim", "paged_adamw_8bit"),
@@ -234,7 +240,9 @@ def main():
         completion_only_loss=True,
         dataset_num_proc=int(cfg.get("dataset", {}).get("dataset_num_proc", 1)),
         dataloader_num_workers=0,
-        save_safetensors=True,
+        # save_safetensors desapareció en transformers 5: safetensors es ya el
+        # único formato de guardado, así que la opción no tenía nada que
+        # seleccionar. El comportamiento es el que pedía este True.
         torch_empty_cache_steps=train_cfg.get("torch_empty_cache_steps", None),
         push_to_hub=push_to_hub,
         hub_model_id=repo_id,

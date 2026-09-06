@@ -320,3 +320,30 @@ make push
 ## Seguridad
 
 No subas `.env` a Git. `HF_TOKEN` nunca debe quedar en commits, issues, notebooks ni capturas.
+
+### Migración a transformers 5
+
+`requirements.txt` exige `transformers>=5.10.0` y `datasets>=5.0.1`. No es una
+actualización cosmética: la rama 4.x arrastra cuatro RCE sin parche que afectan
+a los caminos que este proyecto usa a diario -cargar un modelo del Hub con
+`from_pretrained`, reanudar entrenamiento desde un checkpoint y guardar el
+tokenizador-, y `datasets <= 5.0.0` añade un path traversal. Los identificadores
+concretos y el porqué de cada suelo de versión están comentados en
+`requirements.txt`.
+
+Cambios que la migración obligó a hacer en el código:
+
+| Antes | Ahora | Motivo |
+|-------|-------|--------|
+| `warmup_ratio=0.03` | `warmup_steps=0.03` | En transformers 5 `warmup_steps` acepta un float en `[0, 1)` como proporción y `warmup_ratio` ya no existe. La clave `warmup_ratio` de los YAML **no** cambia. |
+| `save_safetensors=True` | *(eliminado)* | safetensors es el único formato de guardado, la opción ya no selecciona nada. |
+| `torch_dtype=` | `dtype=` | Renombrado; el alias antiguo aún funciona pero avisa en cada carga. |
+
+Las pruebas unitarias, `py_compile` y `pyflakes` pasan, pero el CI de este
+repositorio no instala torch ni la pila de ML, así que **no** ejercitan un
+entrenamiento real. Antes de confiar en esta rama para una tirada larga, pasa el
+entrenamiento de humo, que es rápido y toca todo el camino crítico:
+
+```bash
+./scripts/smoke.sh
+```

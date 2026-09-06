@@ -87,13 +87,16 @@ def load_base_model(model_cfg: dict[str, Any], for_training: bool = False):
     if attn_impl:
         kwargs["attn_implementation"] = attn_impl
 
+    # transformers 5 renombró torch_dtype a dtype. El nombre antiguo sigue
+    # aceptándose por compatibilidad, pero emite un aviso de deprecación en cada
+    # carga y desaparecerá en la 6.
     if torch.cuda.is_available():
         kwargs["device_map"] = {"": 0}
-        kwargs["torch_dtype"] = compute_dtype
+        kwargs["dtype"] = compute_dtype
         if quantization_config is not None:
             kwargs["quantization_config"] = quantization_config
     else:
-        kwargs["torch_dtype"] = torch.float32
+        kwargs["dtype"] = torch.float32
 
     model = _from_pretrained_with_fallback(base_model_id, kwargs)
 

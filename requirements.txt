@@ -1,9 +1,24 @@
 # Torch se instala en Dockerfile con el wheel CUDA apropiado.
-transformers>=4.51.0,<5.0.0
-datasets>=3.6.0,<5.0.0
+# transformers < 5 arrastra cuatro RCE que afectan justo a los caminos que usa
+# este proyecto, y ninguno tiene parche dentro de la rama 4.x:
+#   PYSEC-2026-2289 (5.3.0)  _attn_implementation_internal en un config.json
+#     malicioso descarga y ejecuta código del Hub desde from_pretrained,
+#     saltándose trust_remote_code.
+#   PYSEC-2026-2288 (5.0.0)  Trainer._load_rng_state() llama a torch.load() sin
+#     weights_only=True, así que un rng_state.pth manipulado ejecuta código al
+#     reanudar desde checkpoint (--resume_from_checkpoint).
+#   CVE-2026-9856   (5.10.0) save_pretrained() usa las claves de chat_template
+#     como nombre de fichero sin validar: escritura fuera del directorio.
+#   PYSEC-2026-2290 (5.5.0)  trust_remote_code sobrescrito en la ruta LightGlue.
+# El suelo que los cierra todos es 5.10.0.
+transformers>=5.10.0,<6.0.0
+# datasets <= 5.0.0: PYSEC-2026-3716, path traversal por el campo file_name en
+# los builders de carpeta. Corregido en 5.0.1.
+datasets>=5.0.1,<6.0.0
 accelerate>=1.7.0,<2.0.0
-peft>=0.15.0,<1.0.0
-trl>=0.19.0,<1.0.0
+# peft y trl al primer rango que resuelve contra transformers 5.x.
+peft>=0.20.0,<1.0.0
+trl>=0.29.0,<1.0.0
 bitsandbytes>=0.45.0
 huggingface_hub>=0.31.0,<1.0.0
 safetensors>=0.5.0

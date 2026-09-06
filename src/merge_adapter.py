@@ -46,7 +46,8 @@ def main():
     tokenizer = load_tokenizer(base_model_id, trust_remote_code=trust_remote_code)
     model = AutoModelForCausalLM.from_pretrained(
         base_model_id,
-        torch_dtype=dtype,
+        # torch_dtype -> dtype: renombrado en transformers 5.
+        dtype=dtype,
         device_map=args.device_map if torch.cuda.is_available() else None,
         trust_remote_code=trust_remote_code,
         token=os.getenv("HF_TOKEN") or None,
