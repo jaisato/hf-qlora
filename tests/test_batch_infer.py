@@ -168,6 +168,27 @@ class TestReadingAndResuming:
         assert [failure["id"] for failure in failures] == ["vacia", "3"]
         assert all(failure[batch_infer.PERMANENT] for failure in failures)
 
+    def test_two_rows_under_one_id_are_a_failure_rather_than_two_requests(self, batch_infer, tmp_path):
+        """`done_ids` no puede distinguirlas.
+
+        Completada la primera, la reanudación daba las dos por hechas y la
+        segunda petición no se generaba nunca, sin decir nada. Un `id` explícito
+        que coincide con el número de línea que otra fila usa por no traer
+        ninguno es la forma fácil de tropezar con esto.
+        """
+        path = tmp_path / "in.jsonl"
+        path.write_text(
+            '{"id": "2", "prompt": "Uno"}\n{"prompt": "Dos"}\n{"id": "otra", "prompt": "Tres"}\n',
+            encoding="utf-8",
+        )
+
+        requests, failures, _ = batch_infer.read_requests(path)
+
+        assert [request.id for request in requests] == ["2", "otra"]
+        assert [failure["id"] for failure in failures] == ["2"]
+        assert "ya lo usa otra fila" in failures[0]["error"]
+        assert failures[0][batch_infer.PERMANENT]
+
     def test_already_done_reads_the_ids_of_the_output(self, batch_infer, tmp_path):
         path = write_jsonl(tmp_path / "out.jsonl", [{"id": "a", "output": "x"}, {"id": 2, "output": "y"}])
 

@@ -159,6 +159,10 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
     Devuelve `(peticiones, filas con problemas, huella por id)`. La tercera es
     lo que permite reintentar una fila corregida: el id por sí solo no dice si
     la línea que hay hoy es la misma que falló.
+
+    Un id repetido es una fila con problemas, no la segunda de dos peticiones:
+    `done_ids` no puede distinguirlas, así que completada una la reanudación
+    saltaría las dos.
     """
     requests: list[Row] = []
     failures: list[dict[str, Any]] = []
@@ -173,6 +177,20 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 if not isinstance(value, dict):
                     raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
                 request = row_to_request(value, line)
+
+                # Un id identifica una petición, y sólo una. Puede repetirse sin
+                # querer -dos filas con el mismo `id`, o un `id` explícito que
+                # coincide con el número de línea que otra fila usa por no traer
+                # ninguno- y entonces `done_ids` no distingue cuál está hecha:
+                # completada la primera, la reanudación saltaba las dos y la
+                # segunda petición no se generaba nunca, sin decir nada. Se
+                # rechaza la fila en vez de sobrescribir la anterior.
+                if request.id in sources:
+                    raise UnknownFormat(
+                        f"el id {request.id!r} ya lo usa otra fila; los ids tienen que ser únicos "
+                        "(una fila sin `id` usa su número de línea)"
+                    )
+
                 requests.append(request)
                 sources[request.id] = digest(raw)
             except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:

@@ -70,12 +70,25 @@ class EvaluationResult:
         return {
             "examples": self.examples,
             "completion_tokens": self.completion_tokens,
-            "loss": round(self.loss, 6) if self.completion_tokens else None,
-            "perplexity": round(self.perplexity, 4) if self.completion_tokens else None,
+            "loss": _reportable(self.loss, 6),
+            "perplexity": _reportable(self.perplexity, 4),
             "skipped_broken": self.skipped_broken,
             "skipped_too_long": self.skipped_too_long,
             "samples": self.samples,
         }
+
+
+def _reportable(value: float, digits: int) -> float | None:
+    """La métrica tal y como puede viajar en JSON, o `None` si no puede.
+
+    `json.dumps` escribe `Infinity` y `NaN` para los no finitos, que son tokens
+    que el JSON estándar no tiene: ni `metrics.json` ni la salida de `--json`
+    se podían leer con un parser estricto justo cuando esos valores aparecen -
+    un adaptador tan divergente que `exp(loss)` desborda, o una evaluación que
+    no puntuó nada. `null` dice lo mismo y se puede leer; el `loss` finito que
+    lo acompaña sigue contando lo divergente que era.
+    """
+    return round(value, digits) if math.isfinite(value) else None
 
 
 def perplexity(loss: float) -> float:
@@ -328,6 +341,22 @@ def main(argv: list[str] | None = None) -> int:
     destination = metrics_path(adapter, config.training.output_dir, args.output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Sin un solo token puntuado no hay evaluación, sólo un informe de por qué
+    # no la hay: cada ejemplo más largo que max_length, o ninguno con respuesta.
+    # El informe se escribe igual -esas cuentas son lo único útil aquí- pero
+    # salir con 0 hacía que un experimento automatizado diese por buena una
+    # medición que nunca se tomó.
+    if not result.completion_tokens:
+        print(
+            f"No se puntuó ningún token: {result.skipped_broken} ejemplos sin respuesta y "
+            f"{result.skipped_too_long} más largos que max_length={config.training.max_length}. "
+            f"Informe en {destination}.",
+            file=sys.stderr,
+        )
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 2
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

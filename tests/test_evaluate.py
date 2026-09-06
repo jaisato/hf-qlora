@@ -169,6 +169,25 @@ class TestEvaluate:
 
         assert result.skipped_broken == 1
 
+    def test_a_metric_json_cannot_hold_travels_as_null(self, evaluate_module):
+        """`json.dumps` escribe `Infinity` y `NaN`, que el JSON estándar no tiene.
+
+        Un adaptador tan divergente que `exp(loss)` desborda es justo cuando
+        `metrics.json` importa, y era justo cuando no se podía leer con un
+        parser estricto. El `loss` finito que acompaña al `null` sigue diciendo
+        lo divergente que era.
+        """
+        example = evaluate_module.Example(
+            1, [{"role": "user", "content": "a"}], [{"role": "assistant", "content": "b"}]
+        )
+        result = evaluate_module.evaluate(FakeModel(losses=[800.0]), FakeTokenizer(), [example])
+
+        assert math.isinf(result.perplexity)
+        report = result.to_dict()
+        assert report["perplexity"] is None
+        assert report["loss"] == pytest.approx(800.0)
+        assert json.loads(json.dumps(report)) == report
+
     def test_generates_the_requested_samples(self, evaluate_module):
         examples = [
             evaluate_module.Example(
@@ -204,6 +223,24 @@ class TestCommand:
         assert metrics["adapter"] == str(adapter)
         assert metrics["perplexity"] > 0
         assert "loss" in capsys.readouterr().out
+
+    def test_an_evaluation_that_scored_nothing_fails(self, evaluate_module, tmp_path, capsys):
+        """Sin un token puntuado no hay medición, sólo el informe de por qué.
+
+        Salir con 0 hacía que un experimento automatizado diese por buena una
+        evaluación que nunca ocurrió; el informe se escribe igual, porque esas
+        cuentas son lo único útil que queda.
+        """
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path, {"training": {"max_length": 8}})
+        output = tmp_path / "m.json"
+
+        assert evaluate_module.main(["--config", str(config), "--output", str(output)]) == 2
+
+        assert "No se puntuó ningún token" in capsys.readouterr().err
+        metrics = json.loads(output.read_text(encoding="utf-8"))
+        assert metrics["loss"] is None
+        assert metrics["skipped_too_long"] == 2
 
     def test_json_output(self, evaluate_module, tmp_path, capsys):
         write_jsonl(tmp_path, ROWS)
