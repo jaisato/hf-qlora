@@ -664,7 +664,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 ## Migración desde versiones anteriores
 
 - Las cachés de modelos viven ahora en volúmenes nuevos (`hf_home`, `torch_home`) porque el contenedor ya no corre como root y no podría escribir en los antiguos. Los volúmenes `hf_cache`/`torch_cache` se pueden borrar con `docker volume rm hf-qlora-wsl2_hf_cache hf-qlora-wsl2_torch_cache`.
-- Si tu `.env` tenía `HF_HOME`, `TRANSFORMERS_CACHE` o `HF_DATASETS_CACHE`, quítalos: los fija el Dockerfile para el usuario del contenedor.
+- Si tu `.env` tenía `HF_HOME`, `TRANSFORMERS_CACHE` o `HF_DATASETS_CACHE`, ya no mandan: `docker-compose.yml` los fija en `environment`, que gana a `env_file`, apuntando al home del usuario del contenedor. Puedes quitarlos del `.env` igualmente.
 - `hub.push_to_hub: true` exige `HF_TOKEN` y `HF_HUB_REPO_ID` antes de empezar a entrenar.
 
 ## Seguridad

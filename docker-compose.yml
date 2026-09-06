@@ -1,6 +1,27 @@
 # Requiere Docker Compose >= 2.24 (sintaxis larga de env_file).
 name: hf-qlora-wsl2
 
+# Where the caches live, as an anchor: a service that declares its own
+# `environment` replaces the one it inherits rather than adding to it, so this
+# has to be merged in again wherever that happens.
+#
+# Compose lets `environment` win over `env_file`, and that is the whole point
+# of these four. A .env written from the previous template still carries
+# HF_HOME=/root/.cache/huggingface (and the two beside it), the image now runs
+# as the unprivileged `app`, and the cache volumes are mounted under /home/app
+# - so an upgraded checkout downloaded models into a directory it cannot write
+# and failed on permissions with nothing pointing at the cause. Named here, the
+# stale values are overridden whatever the .env says.
+#
+# TRANSFORMERS_CACHE is set even though transformers deprecated it in favour of
+# HF_HOME: leaving it out is what lets an old .env keep pointing it at /root,
+# and the value here is the directory HF_HOME implies anyway.
+x-cache-env: &cache-env
+  HF_HOME: /home/app/.cache/huggingface
+  HF_DATASETS_CACHE: /home/app/.cache/huggingface/datasets
+  TRANSFORMERS_CACHE: /home/app/.cache/huggingface/hub
+  TORCH_HOME: /home/app/.cache/torch
+
 x-common: &common
   image: hf-qlora-wsl2:latest
   build:
@@ -15,6 +36,8 @@ x-common: &common
     # Opcional: sin .env el kit arranca igual (sin publicar ni usar W&B online).
     - path: .env
       required: false
+  environment:
+    <<: *cache-env
   working_dir: /workspace
   volumes:
     - .:/workspace
@@ -55,6 +78,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # Merged back in: this block replaces the inherited one.
+      <<: *cache-env
       BASE_MODEL_ID: ${BASE_MODEL_ID:-Qwen/Qwen2.5-1.5B-Instruct}
       ADAPTER_DIR_OR_REPO: ${ADAPTER_DIR_OR_REPO:-outputs/qwen15b_qlora_asus/final_adapter}
       API_USE_4BIT: ${API_USE_4BIT:-true}

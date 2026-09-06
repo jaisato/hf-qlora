@@ -87,6 +87,32 @@ class TestDocker:
         assert "tools" in compose["services"]
         assert "gpus" not in compose["services"]["tools"]
 
+    def test_every_service_points_the_caches_at_the_app_users_home(self):
+        """`environment` gana a `env_file`, y de eso depende una actualización.
+
+        Un .env escrito con la plantilla anterior sigue trayendo
+        HF_HOME=/root/.cache/huggingface y sus dos compañeras; la imagen corre
+        ahora como el usuario `app` y los volúmenes de caché se montan bajo
+        /home/app, así que el contenedor se descargaba los modelos en un
+        directorio en el que no puede escribir y moría de permisos sin nada que
+        apuntase a la causa. Nombradas aquí, las de un .env viejo no mandan.
+
+        Un servicio que declara su propio `environment` sustituye al heredado
+        en vez de sumarse a él, así que hay que comprobarlos todos.
+        """
+        compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        home = "/home/app/.cache/huggingface"
+        mounted = {mount.split(":")[1] for mount in compose["x-common"]["volumes"] if not mount.startswith(".:")}
+
+        for name, service in compose["services"].items():
+            env = service.get("environment", {})
+            assert env.get("HF_HOME") == home, name
+            assert env.get("HF_DATASETS_CACHE", "").startswith(home), name
+            assert env.get("TRANSFORMERS_CACHE", "").startswith(home), name
+            assert env.get("TORCH_HOME") == "/home/app/.cache/torch", name
+            # Y cada raíz de caché es un volumen, no una capa de la imagen.
+            assert {env["HF_HOME"], env["TORCH_HOME"]} <= mounted, name
+
     def test_env_example_documents_the_api_variables_and_keeps_secrets_empty(self):
         text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
         assert "TRANSFORMERS_CACHE" not in text

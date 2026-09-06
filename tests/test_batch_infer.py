@@ -143,10 +143,11 @@ class TestReadingAndResuming:
         path = tmp_path / "in.jsonl"
         path.write_text('{"prompt": "Uno"}\n{roto\n[1]\n{"nada": 1}\n', encoding="utf-8")
 
-        requests, failures = batch_infer.read_requests(path)
+        requests, failures, sources = batch_infer.read_requests(path)
 
         assert [request.id for request in requests] == ["1"]
         assert [failure["id"] for failure in failures] == ["2", "3", "4"]
+        assert set(sources) == {"1", "2", "3", "4"}, "cada fila deja su huella, buena o no"
 
     def test_a_rejected_row_keeps_the_id_it_declared(self, batch_infer, tmp_path):
         """Un fallo se casa con su petición por el mismo id que una respuesta.
@@ -161,7 +162,7 @@ class TestReadingAndResuming:
             encoding="utf-8",
         )
 
-        requests, failures = batch_infer.read_requests(path)
+        requests, failures, _ = batch_infer.read_requests(path)
 
         assert [request.id for request in requests] == ["buena"]
         assert [failure["id"] for failure in failures] == ["vacia", "3"]
@@ -198,6 +199,43 @@ class TestReadingAndResuming:
         path.write_text('{"id": "a", "output": "x"}\n{"id": "b", "outp\n', encoding="utf-8")
 
         assert batch_infer.already_done(path) == {"a"}
+
+    def test_a_permanent_failure_is_retried_once_its_row_is_corrected(self, batch_infer, tmp_path):
+        """Permanente para esa línea, no para ese id.
+
+        La marca decía "esta fila no será una petición nunca", y quien
+        corrigiese la fila conservando su id -la forma normal de arreglar un
+        error notificado- veía cómo la reanudación siguiente la daba por hecha
+        y saltaba la petición ya válida, sin más salida que editar a mano el
+        fichero de resultados.
+        """
+        broken = tmp_path / "in.jsonl"
+        broken.write_text('{"id": "r1", "messages": [{"role": "user"}]}\n', encoding="utf-8")
+        _, failures, sources = batch_infer.read_requests(broken)
+        out = write_jsonl(tmp_path / "out.jsonl", failures)
+
+        assert batch_infer.already_done(out, sources) == {"r1"}, "sin tocar la entrada sigue hecha"
+
+        broken.write_text('{"id": "r1", "prompt": "ya vale"}\n', encoding="utf-8")
+        requests, _, corrected = batch_infer.read_requests(broken)
+
+        assert [request.id for request in requests] == ["r1"]
+        assert batch_infer.already_done(out, corrected) == set()
+
+    def test_a_permanent_failure_without_a_fingerprint_is_retried(self, batch_infer, tmp_path):
+        """Un fichero escrito antes de que la huella existiera.
+
+        No hay con qué comparar, y ante la duda se reintenta: cuesta una línea
+        repetida -de la que se queda la última, como en el resto de los casos-
+        y evita saltarse en silencio una fila que ya es válida.
+        """
+        out = write_jsonl(
+            tmp_path / "out.jsonl",
+            [{"id": "r1", "error": "UnknownFormat: nada", batch_infer.PERMANENT: True}],
+        )
+
+        assert batch_infer.already_done(out, {"r1": "loquesea"}) == set()
+        assert batch_infer.already_done(out) == {"r1"}, "sin entrada con que comparar, nada que reintentar"
 
     def test_batches_of_the_requested_size(self, batch_infer):
         assert [len(batch) for batch in batch_infer.batches(list(range(7)), 3)] == [3, 3, 1]

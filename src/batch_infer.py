@@ -17,10 +17,11 @@ porque de ello depende también el corte del prompt en la salida.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,12 @@ OOM_ERRORS = oom_exception_types()
 # leerá mejor la próxima vez. Distingue eso de un fallo de ejecución -un OOM,
 # un prompt que no cabe con este presupuesto- que sí merece reintentarse.
 PERMANENT = "permanent"
+
+# Huella de la línea de entrada que produjo un error permanente. Sin ella la
+# marca era para siempre: quien corrigiese la fila conservando su id -la forma
+# normal de arreglar un error notificado- veía cómo la reanudación siguiente la
+# daba por hecha y saltaba la petición ya válida.
+SOURCE = "source"
 
 
 @dataclass
@@ -135,10 +142,26 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
     return Row(identifier, text, None, [{"role": "user", "content": text}])
 
 
-def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
-    """Lee el JSONL de entrada; devuelve `(peticiones, filas con problemas)`."""
+def digest(raw: str) -> str:
+    """Huella de una línea de entrada, sin su salto final.
+
+    Corta: no es una defensa contra nadie, sólo tiene que cambiar cuando la
+    fila cambia. La compara `already_done` para decidir si un error permanente
+    sigue hablando de la fila que hay ahora en el fichero.
+    """
+    return hashlib.sha256(raw.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str, str]]:
+    """Lee el JSONL de entrada.
+
+    Devuelve `(peticiones, filas con problemas, huella por id)`. La tercera es
+    lo que permite reintentar una fila corregida: el id por sí solo no dice si
+    la línea que hay hoy es la misma que falló.
+    """
     requests: list[Row] = []
     failures: list[dict[str, Any]] = []
+    sources: dict[str, str] = {}
     with path.open("r", encoding="utf-8") as handle:
         for line, raw in enumerate(handle, start=1):
             if not raw.strip():
@@ -148,7 +171,9 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
                 value = json.loads(raw)
                 if not isinstance(value, dict):
                     raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
-                requests.append(row_to_request(value, line))
+                request = row_to_request(value, line)
+                requests.append(request)
+                sources[request.id] = digest(raw)
             except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:
                 # Con el id que la fila declaró, igual que una respuesta buena.
                 # Antes iba siempre el número de línea, de modo que un fallo era
@@ -160,13 +185,20 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
                 # ejecución la va a leer mejor. Sin la marca, --resume la
                 # excluye de los ids hechos, la vuelve a escribir y el fichero
                 # de salida crece una línea idéntica por reanudación.
+                identifier = identifier_of(value, line)
+                sources[identifier] = digest(raw)
                 failures.append(
-                    {"id": identifier_of(value, line), "error": f"{type(exc).__name__}: {exc}", PERMANENT: True}
+                    {
+                        "id": identifier,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        PERMANENT: True,
+                        SOURCE: sources[identifier],
+                    }
                 )
-    return requests, failures
+    return requests, failures, sources
 
 
-def already_done(path: Path) -> set[str]:
+def already_done(path: Path, sources: Mapping[str, str] | None = None) -> set[str]:
     """Los ids que ya tienen respuesta en el fichero de salida.
 
     Una línea corrupta -el proceso murió a mitad de escribirla- se ignora: su
@@ -183,6 +215,15 @@ def already_done(path: Path) -> set[str]:
     entrada que no es una petición no lo será tampoco en la reanudación
     siguiente, así que repetirla no reintenta nada y sólo hace crecer el
     fichero con la misma línea una vez por ejecución.
+
+    Permanente para *esa* línea, no para el id. Con `sources` -la huella de
+    cada fila de la entrada de ahora- un error permanente sólo cuenta como
+    hecho si la fila que lo produjo sigue siendo la misma; corregida
+    conservando su id, que es como se arregla un error notificado, la petición
+    se vuelve a lanzar. Un registro antiguo sin huella no se puede comparar, y
+    ante la duda se reintenta: como mucho cuesta una línea repetida en la
+    salida -de la que se queda la última, como en el resto de los casos- y
+    evita saltarse en silencio una fila ya válida.
     """
     if not path.is_file():
         return set()
@@ -197,9 +238,21 @@ def already_done(path: Path) -> set[str]:
                 continue
             if not isinstance(value, dict) or value.get("id") is None:
                 continue
-            if value.get("error") is None or value.get(PERMANENT) is True:
-                done.add(str(value["id"]))
+            identifier = str(value["id"])
+            answered = value.get("error") is None
+            settled = value.get(PERMANENT) is True and _still_the_same_row(value, identifier, sources)
+            if answered or settled:
+                done.add(identifier)
     return done
+
+
+def _still_the_same_row(record: dict[str, Any], identifier: str, sources: Mapping[str, str] | None) -> bool:
+    """Si el error permanente guardado habla de la fila que hay ahora."""
+    if sources is None or identifier not in sources:
+        # Nada con qué comparar, o la fila ya no está en la entrada: en ninguno
+        # de los dos casos hay una petición que reintentar.
+        return True
+    return record.get(SOURCE) == sources[identifier]
 
 
 def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
@@ -358,8 +411,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     output_path = Path(args.output)
 
-    requests, failures = read_requests(input_path)
-    done_ids = already_done(output_path)
+    requests, failures, sources = read_requests(input_path)
+    done_ids = already_done(output_path, sources)
     skipped = [request for request in requests if request.id in done_ids]
     pending = [request for request in requests if request.id not in done_ids]
     if args.limit:
