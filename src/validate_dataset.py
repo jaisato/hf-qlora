@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.chat import InvalidConversation, validate_conversation_roles
+from src.chat import InvalidConversation, validate_completion_roles, validate_conversation_roles
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import (
@@ -255,6 +255,7 @@ def validate_file(
             prompt = converted["prompt"]
             completion = converted["completion"]
             validate_conversation_roles(prompt)
+            validate_completion_roles(completion)
             _require_non_empty(prompt, completion)
         except (DatasetRowError, InvalidConversation, ValueError, TypeError, AttributeError) as exc:
             report.problem_count += 1

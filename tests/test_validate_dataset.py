@@ -167,6 +167,50 @@ class TestValidateFile:
 
         assert [p.kind for p in report.problems] == [KIND_ROLES]
 
+    def test_a_completion_that_is_not_the_assistants(self, tmp_path):
+        """La forma del prompt se comprobaba y la de la respuesta no.
+
+        Una fila cuya respuesta objetivo trae un turno `user` entrena al modelo
+        a escribir el turno del usuario dentro de su propia respuesta, y pasaba
+        la validación entera.
+        """
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "Hola"}],
+                "completion": [
+                    {"role": "assistant", "content": "Buenas"},
+                    {"role": "user", "content": "¿Y ahora?"},
+                ],
+            }
+        ]
+
+        report = validate_file(write_jsonl(tmp_path, rows))
+
+        assert [p.kind for p in report.problems] == [KIND_ROLES]
+        assert "assistant" in report.problems[0].message
+
+    def test_a_completion_with_a_system_message(self, tmp_path):
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "Hola"}],
+                "completion": [{"role": "system", "content": "Sé breve"}],
+            }
+        ]
+
+        report = validate_file(write_jsonl(tmp_path, rows))
+
+        assert [p.kind for p in report.problems] == [KIND_ROLES]
+
+    def test_a_well_formed_completion_passes(self, tmp_path):
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "Hola"}],
+                "completion": [{"role": "assistant", "content": "Buenas"}],
+            }
+        ]
+
+        assert validate_file(write_jsonl(tmp_path, rows)).problems == []
+
     def test_empty_content_inside_a_conversation(self, tmp_path):
         rows = [{"messages": [{"role": "user", "content": "   "}, {"role": "assistant", "content": "Ya"}]}]
 

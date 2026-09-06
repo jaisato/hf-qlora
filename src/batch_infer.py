@@ -115,10 +115,17 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
 
 
 def already_done(path: Path) -> set[str]:
-    """Los ids que ya están en el fichero de salida, para no repetirlos.
+    """Los ids que ya tienen respuesta en el fichero de salida.
 
     Una línea corrupta -el proceso murió a mitad de escribirla- se ignora: su
     petición se vuelve a lanzar, que es lo que se quiere.
+
+    Una línea de error tampoco cuenta. Se escriben en el mismo fichero (un
+    prompt que no cabe, un OOM), y darlas por hechas hacía que `--resume`
+    saltase justo las filas que hay que repetir: un OOM pasajero se volvía
+    definitivo y el reintento no reintentaba nada. Al repetirlas el fichero
+    acaba con las dos líneas del mismo id, la del error y la buena; quien lo
+    lea se queda con la última de cada id.
     """
     if not path.is_file():
         return set()
@@ -131,7 +138,7 @@ def already_done(path: Path) -> set[str]:
                 value = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            if isinstance(value, dict) and value.get("id") is not None:
+            if isinstance(value, dict) and value.get("id") is not None and value.get("error") is None:
                 done.add(str(value["id"]))
     return done
 

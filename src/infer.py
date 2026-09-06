@@ -158,6 +158,36 @@ def generate_text(
     )
 
 
+@dataclass
+class StreamUsage:
+    """Cuántos tokens ha generado un streaming.
+
+    Los trozos que emite `TextIteratorStreamer` no son tokens: decodifica y
+    entrega texto cuando tiene un fragmento imprimible, así que varios tokens
+    pueden salir en un trozo y algunos no producen texto ninguno. Contar
+    trozos daba menos de los que había, y una respuesta que había agotado
+    `max_new_tokens` se cerraba con `finish_reason: "stop"` -que le dice al
+    cliente que el modelo terminó por su cuenta- en vez de con `"length"`.
+    """
+
+    completion_tokens: int = 0
+
+
+class _CountGeneratedTokens(StoppingCriteria):
+    """No para nada: cuenta.
+
+    Los criterios de parada se consultan una vez por token generado, que es
+    justo el número que hace falta y que el streamer no puede dar.
+    """
+
+    def __init__(self, usage: StreamUsage) -> None:
+        self.usage = usage
+
+    def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> bool:
+        self.usage.completion_tokens += 1
+        return False
+
+
 class StopWhenSet(StoppingCriteria):
     """Corta la generación en cuanto se marca el evento.
 
@@ -184,6 +214,7 @@ def stream_tokens(
     top_p: float = 0.9,
     repetition_penalty: float = 1.05,
     stop: threading.Event | None = None,
+    usage: StreamUsage | None = None,
 ) -> Iterator[str]:
     """Genera emitiendo el texto a trozos, según sale.
 
@@ -195,8 +226,20 @@ def stream_tokens(
     Una excepción dentro del hilo -típicamente un OOM- se vuelve a lanzar aquí,
     en el hilo que consume, para que la trate quien llamó y no se pierda en un
     hilo suelto.
+
+    Con un `usage` se rellena el número de tokens generados, que quien llama
+    necesita para decir si la respuesta terminó o se quedó sin sitio.
     """
     stop = stop or threading.Event()
+
+    # Quien pedía ya se ha ido. transformers consulta los criterios de parada
+    # *después* de producir cada token, así que sin esta comprobación se genera
+    # -y se emite- un token entero para un cliente que ya no escucha: un paso
+    # completo del modelo, por nada.
+    if stop.is_set():
+        return
+
+    counted = usage if usage is not None else StreamUsage()
     streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
     failures: list[BaseException] = []
 
@@ -213,7 +256,7 @@ def stream_tokens(
                         repetition_penalty=repetition_penalty,
                     ),
                     streamer=streamer,
-                    stopping_criteria=StoppingCriteriaList([StopWhenSet(stop)]),
+                    stopping_criteria=StoppingCriteriaList([_CountGeneratedTokens(counted), StopWhenSet(stop)]),
                 )
         except BaseException as exc:  # se relanza en el hilo que consume
             failures.append(exc)

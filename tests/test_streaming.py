@@ -53,6 +53,25 @@ class TestStreamTokens:
 
         assert list(infer.stream_tokens(model, tokenizer, prepared, stop=stop)) == []
 
+    def test_it_counts_tokens_and_not_the_streamers_chunks(self, infer):
+        """Los trozos del streamer no son tokens.
+
+        Decodifica y entrega texto cuando tiene un fragmento imprimible, así
+        que varios tokens pueden salir en un trozo y algunos no dan texto
+        ninguno. `usage` viene de un criterio de parada, al que transformers
+        llama una vez por token generado.
+        """
+        # Dos tokens por trozo: el doble junta lo que el streamer entrega.
+        model = FakeModel(new_tokens=[1, 2, 3, 4], chunk_every=2)
+        tokenizer = FakeTokenizer()
+        prepared = infer.prepare_prompt(model, tokenizer, prompt="hola", max_new_tokens=8)
+        usage = infer.StreamUsage()
+
+        chunks = list(infer.stream_tokens(model, tokenizer, prepared, usage=usage))
+
+        assert len(chunks) == 2, "el streamer entregó menos trozos que tokens"
+        assert usage.completion_tokens == 4
+
     def test_abandoning_the_iterator_stops_the_generation(self, infer):
         """Es lo que ocurre cuando el cliente cierra la conexión a mitad."""
         model, tokenizer = FakeModel(new_tokens=list(range(50))), FakeTokenizer()

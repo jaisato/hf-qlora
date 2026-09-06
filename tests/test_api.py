@@ -161,14 +161,8 @@ class TestConversationValidation:
             [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}],
             # Termina en el asistente: no hay turno al que responder.
             [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
-            # Un system en mitad de la conversación se extrae, y deja dos user seguidos.
-            [
-                {"role": "user", "content": "a"},
-                {"role": "system", "content": "s"},
-                {"role": "user", "content": "b"},
-            ],
         ],
-        ids=["assistant-first", "user-user", "ends-with-assistant", "system-in-the-middle"],
+        ids=["assistant-first", "user-user", "ends-with-assistant"],
     )
     def test_non_alternating_roles_are_a_422_not_a_500(self, client, seen, messages):
         """Las plantillas estrictas (Llama 2, Mistral) lanzan con estos; antes eso era un 500."""
@@ -176,6 +170,44 @@ class TestConversationValidation:
         assert r.status_code == 422, r.text
         assert "user" in r.json()["detail"]
         assert seen == []
+
+    def test_a_system_message_in_the_middle_is_refused_for_what_it_is(self, client, seen):
+        """La conversación se valida tal y como llega, antes de apartar el system.
+
+        Apartándolo primero, un system en medio desaparecía antes de que nadie
+        lo mirase: la petición se aceptaba -o se rechazaba por otra cosa, los
+        dos `user` que quedaban seguidos- y se reinterpretaba en silencio como
+        una conversación que el cliente no había enviado.
+        """
+        r = client.post(
+            "/generate",
+            json={
+                "messages": [
+                    {"role": "user", "content": "a"},
+                    {"role": "system", "content": "s"},
+                    {"role": "user", "content": "b"},
+                ]
+            },
+        )
+
+        assert r.status_code == 422, r.text
+        assert "system" in r.json()["detail"]
+        assert "2" in r.json()["detail"], "y dice cuál de los mensajes es"
+        assert seen == []
+
+    def test_a_leading_system_message_is_still_the_system_prompt(self, client, seen):
+        r = client.post(
+            "/generate",
+            json={
+                "messages": [
+                    {"role": "system", "content": "Sé breve"},
+                    {"role": "user", "content": "hola"},
+                ]
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        assert seen and seen[-1]["system_prompt"] == "Sé breve"
 
     def test_a_prompt_after_a_history_ending_in_user_is_also_two_user_turns(self, client, seen):
         r = client.post(
@@ -200,7 +232,13 @@ class TestConversationValidation:
         assert [m["content"] for m in seen[0]["history"]] == ["¿Capital de Francia?", "París.", "¿Y su población?"]
         assert r.json()["trimmed_messages"] == 0
 
-    def test_the_last_system_message_wins_and_none_stays_in_the_history(self, client, seen):
+    def test_two_system_messages_are_refused_rather_than_one_of_them_dropped(self, client, seen):
+        """El contrato es "como mucho un system, y al principio".
+
+        Quedarse con el último y tirar el primero en silencio contestaba a una
+        conversación que el cliente no había enviado -y que se le parecía lo
+        bastante como para que nadie se diera cuenta-.
+        """
         r = client.post(
             "/generate",
             json={
@@ -211,8 +249,23 @@ class TestConversationValidation:
                 ]
             },
         )
+
+        assert r.status_code == 422, r.text
+        assert "system" in r.json()["detail"]
+        assert seen == []
+
+    def test_the_system_message_does_not_stay_in_the_history(self, client, seen):
+        r = client.post(
+            "/generate",
+            json={
+                "messages": [
+                    {"role": "system", "content": "Sé breve"},
+                    {"role": "user", "content": "hola"},
+                ]
+            },
+        )
+
         assert r.status_code == 200, r.text
-        assert seen[0]["system_prompt"] == "segundo"
         assert all(m["role"] != "system" for m in seen[0]["history"])
 
     def test_sampling_parameters_are_forwarded(self, client, seen):

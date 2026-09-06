@@ -88,6 +88,29 @@ def validate_conversation_roles(messages: list[Message]) -> None:
         )
 
 
+def validate_completion_roles(messages: list[Message]) -> None:
+    """Exige que la respuesta objetivo sea del asistente, y sólo del asistente.
+
+    La forma del prompt se comprobaba y la de la completion no, así que una
+    fila cuya respuesta traía un turno `user` -o un `system`- pasaba entera: el
+    entrenamiento le enseña al modelo a escribir el turno del usuario como
+    parte de su propia respuesta, que es exactamente lo que nadie quiere.
+
+    Raises:
+        InvalidConversation: con un mensaje que dice qué posición falla.
+    """
+    turns = list(messages)
+    if not turns:
+        raise InvalidConversation("La respuesta objetivo no tiene ningún mensaje.")
+
+    for idx, message in enumerate(turns, start=1):
+        role = message.get("role")
+        if role != "assistant":
+            raise InvalidConversation(
+                f"la respuesta objetivo sólo admite mensajes assistant; el mensaje {idx} es {role!r}"
+            )
+
+
 def resolve_context_limit(model: Any, tokenizer: Any) -> int | None:
     """Ventana de contexto utilizable, o None si no se puede determinar.
 

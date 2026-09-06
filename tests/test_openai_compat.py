@@ -221,6 +221,29 @@ class TestStreaming:
 
         assert chunks(response.text)[-1]["choices"][0]["finish_reason"] == "length"
 
+    def test_finish_reason_counts_tokens_and_not_the_streamers_chunks(self, stub_factory):
+        """Un trozo del streamer puede llevar varios tokens.
+
+        Contando trozos, una respuesta que había agotado `max_tokens` se
+        cerraba con "stop" -que le dice al cliente que el modelo terminó por su
+        cuenta- y quien continúa al ver "length" dejaba de continuar.
+        """
+        stubs = stub_factory()
+        stubs.model = FakeModel(new_tokens=[1, 2, 3, 4], chunk_every=2)
+        app_module = importlib.import_module("api.app")
+
+        with TestClient(app_module.app) as client:
+            wait_until_loaded(client)
+            response = client.post(
+                "/v1/chat/completions",
+                json={"messages": MESSAGES, "stream": True, "max_tokens": 4},
+            )
+
+        events = chunks(response.text)
+        content = [e["choices"][0]["delta"]["content"] for e in events[1:-1]]
+        assert len(content) == 2, "dos trozos para cuatro tokens"
+        assert events[-1]["choices"][0]["finish_reason"] == "length"
+
     def test_a_conversation_that_does_not_fit_is_a_422_before_streaming(self, stub_factory):
         stubs = stub_factory()
         stubs.model = FakeModel(max_position_embeddings=8)

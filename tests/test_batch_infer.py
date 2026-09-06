@@ -112,6 +112,24 @@ class TestReadingAndResuming:
     def test_a_missing_output_has_nothing_done(self, batch_infer, tmp_path):
         assert batch_infer.already_done(tmp_path / "nope.jsonl") == set()
 
+    def test_an_error_row_is_not_done_so_a_resume_retries_it(self, batch_infer, tmp_path):
+        """Los errores se escriben en el mismo fichero de salida.
+
+        Dándolos por hechos, `--resume` saltaba justo las filas que hay que
+        repetir: un OOM pasajero se volvía definitivo y el reintento no
+        reintentaba nada.
+        """
+        path = write_jsonl(
+            tmp_path / "out.jsonl",
+            [
+                {"id": "ok", "output": "x"},
+                {"id": "oom", "error": "OutOfMemoryError: sin memoria en el dispositivo"},
+                {"id": "grande", "error": "el prompt más 256 tokens no cabe en el contexto"},
+            ],
+        )
+
+        assert batch_infer.already_done(path) == {"ok"}
+
     def test_a_half_written_line_is_ignored_so_the_row_is_retried(self, batch_infer, tmp_path):
         path = tmp_path / "out.jsonl"
         path.write_text('{"id": "a", "output": "x"}\n{"id": "b", "outp\n', encoding="utf-8")

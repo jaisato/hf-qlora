@@ -97,12 +97,18 @@ class FakeModel:
         max_position_embeddings: int | None = None,
         new_tokens: Iterable[int] = (7, 8, 9),
         losses: Iterable[float] = (1.0,),
+        chunk_every: int = 1,
     ) -> None:
         self.config = FakeConfig(use_cache=True)
         if max_position_embeddings is not None:
             self.config.max_position_embeddings = max_position_embeddings
         self.new_tokens = list(new_tokens)
         self.losses = list(losses)
+        # Cuántos tokens caben en cada trozo del streamer. El de verdad
+        # decodifica y entrega texto cuando tiene un fragmento imprimible, así
+        # que un trozo puede llevar varios tokens: con esto se puede probar que
+        # quien cuenta tokens no está contando trozos.
+        self.chunk_every = max(1, chunk_every)
         self.generate_calls: list[dict[str, Any]] = []
         self.forward_calls: list[dict[str, Any]] = []
         self.eval_calls = 0
@@ -134,15 +140,24 @@ class FakeModel:
         criteria = kwargs.get("stopping_criteria")
 
         emitted: list[int] = []
+        pending: list[int] = []
         for token in self.new_tokens:
-            if criteria is not None and criteria(kwargs.get("input_ids"), None):
-                break
             if self.before_token is not None:
                 self.before_token(token)
             emitted.append(token)
-            if streamer is not None:
-                streamer.put(f"{token} ")
+            pending.append(token)
+            if streamer is not None and len(pending) >= self.chunk_every:
+                streamer.put(" ".join(str(t) for t in pending) + " ")
+                pending = []
+            # Después del token, como transformers. Consultándolos antes, este
+            # doble era más indulgente que el modelo real: un stop ya marcado
+            # producía cero tokens aquí y uno de verdad allí, y la diferencia
+            # sólo salía en el job pesado de CI.
+            if criteria is not None and criteria(kwargs.get("input_ids"), None):
+                break
         if streamer is not None:
+            if pending:
+                streamer.put(" ".join(str(t) for t in pending) + " ")
             streamer.end()
 
         input_ids = kwargs["input_ids"]

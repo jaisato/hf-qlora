@@ -24,7 +24,6 @@ from api.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionUsage,
-    ChatMessage,
     GenerateRequest,
     GenerateResponse,
 )
@@ -39,6 +38,7 @@ from src.chat import (
 )
 from src.infer import (
     PreparedPrompt,
+    StreamUsage,
     generate_from_prepared,
     generate_text,
     prepare_prompt,
@@ -184,12 +184,16 @@ def health(response: Response) -> dict[str, Any]:
     }
 
 
-def _split_system(messages: list[ChatMessage] | None) -> tuple[str | None, list[Message]]:
-    """Separa el system prompt (el último gana) del resto de la conversación."""
-    if not messages:
-        return None, []
-    system_parts = [m.content for m in messages if m.role == "system"]
-    history: list[Message] = [{"role": m.role, "content": m.content} for m in messages if m.role != "system"]
+def _split_system(messages: list[Message]) -> tuple[str | None, list[Message]]:
+    """Separa el system prompt del resto de la conversación.
+
+    Se llama con la conversación ya validada, así que como mucho hay un system
+    y está al principio; el "el último gana" que había aquí sólo servía para
+    tapar conversaciones que ahora se rechazan.
+    """
+    system_parts = [m["content"] for m in messages if m["role"] == "system"]
+    history: list[Message] = [m for m in messages if m["role"] != "system"]
+
     return (system_parts[-1] if system_parts else None), history
 
 
@@ -264,22 +268,27 @@ def _conversation_from(req: GenerateRequest) -> tuple[str | None, list[Message]]
     como turno final del usuario. Enviar los turnos anteriores en `messages`
     y la pregunta nueva en `prompt` es válido.
     """
-    system_prompt, conversation = _split_system(req.messages)
+    sent: list[Message] = [{"role": m.role, "content": m.content} for m in (req.messages or [])]
     if req.prompt:
-        conversation.append({"role": "user", "content": req.prompt})
+        sent.append({"role": "user", "content": req.prompt})
 
-    if not any(m["role"] == "user" for m in conversation):
+    if not any(m["role"] == "user" for m in sent):
         raise HTTPException(status_code=400, detail="Envía prompt o messages con un mensaje user.")
 
-    # Los papeles tienen que alternar user/assistant y acabar en user. Con una
-    # conversación mal formada `apply_chat_template` lanzaba dentro del hilo de
-    # generación y la respuesta era un 500 genérico.
+    # Sobre la conversación **tal y como llegó**, antes de apartar el system.
+    # Apartándolo primero, un system en medio de la conversación -que esto
+    # rechaza expresamente- desaparecía antes de que nadie lo mirase: la
+    # petición se aceptaba y se reinterpretaba en silencio como otra distinta.
+    #
+    # Y lo de siempre: los papeles alternan user/assistant y acaban en user.
+    # Con una conversación mal formada `apply_chat_template` lanzaba dentro del
+    # hilo de generación y la respuesta era un 500 genérico.
     try:
-        validate_conversation_roles(conversation)
+        validate_conversation_roles(sent)
     except InvalidConversation as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    return system_prompt, conversation
+    return _split_system(sent)
 
 
 async def _take_generation_slot() -> None:
@@ -566,7 +575,11 @@ async def _stream_chat_completion(
 ) -> AsyncIterator[str]:
     """Los `chat.completion.chunk` de OpenAI: papel, contenido y cierre."""
     stop = threading.Event()
-    generated = 0
+    # Tokens, no trozos del streamer: un trozo puede llevar varios tokens y
+    # algunos tokens no producen texto, así que contando trozos una respuesta
+    # que había agotado max_new_tokens se cerraba con finish_reason "stop" en
+    # vez de "length", y un cliente que continúa al ver "length" no continuaba.
+    usage = StreamUsage()
     try:
         yield _chunk(completion_id, created, model_name, {"role": "assistant"}, None)
         tokens = stream_tokens(
@@ -578,11 +591,13 @@ async def _stream_chat_completion(
             top_p=req.top_p,
             repetition_penalty=req.repetition_penalty,
             stop=stop,
+            usage=usage,
         )
         async for delta in _aiter(tokens):
-            generated += 1
             yield _chunk(completion_id, created, model_name, {"content": delta}, None)
-        yield _chunk(completion_id, created, model_name, {}, _finish_reason(generated, req.max_new_tokens))
+        yield _chunk(
+            completion_id, created, model_name, {}, _finish_reason(usage.completion_tokens, req.max_new_tokens)
+        )
         yield SSE_DONE
     except OOM_ERRORS as exc:
         free_cuda_cache()
