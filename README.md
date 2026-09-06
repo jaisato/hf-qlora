@@ -124,6 +124,23 @@ outputs/qwen15b_qlora_asus/final_adapter
 
 Junto al adaptador se escriben el tokenizador, `all_metrics.json` (en `output_dir`) y una model card generada desde `model_card_template.md`.
 
+### Reanudar un entrenamiento interrumpido
+
+`training.save_steps` va dejando `checkpoint-N` en `output_dir`. Para continuar
+desde el último sin tener que mirar cuál es:
+
+```bash
+docker compose run --rm train python -m src.train \
+  --config configs/qwen15b_8gb.yaml --resume-from-checkpoint auto
+```
+
+`auto` elige por **número de paso**, no por fecha: copiar o restaurar la carpeta
+cambia las fechas y dejaría `checkpoint-50` por delante de `checkpoint-500`, que
+es reanudar 450 pasos atrás sin que nada lo diga. También vale la ruta concreta
+de un checkpoint, o `training.resume_from_checkpoint: auto` en el YAML. Si no
+hay ninguno -o la ruta no existe- falla al instante, antes de descargar el
+modelo y preparar el dataset.
+
 ## Inferencia CLI después de entrenar
 
 ```bash

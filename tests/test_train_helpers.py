@@ -23,6 +23,66 @@ def _train():
     return importlib.import_module("src.train")
 
 
+class TestFindLatestCheckpoint:
+    def test_no_directory_no_checkpoint(self, ml_stubs, tmp_path):
+        assert _train().find_latest_checkpoint(tmp_path / "no-existe") is None
+
+    def test_empty_directory(self, ml_stubs, tmp_path):
+        assert _train().find_latest_checkpoint(tmp_path) is None
+
+    def test_picks_the_highest_step_not_the_alphabetical_last(self, ml_stubs, tmp_path):
+        for step in (500, 1000, 50):
+            (tmp_path / f"checkpoint-{step}").mkdir()
+
+        assert _train().find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-1000"
+
+    def test_ignores_anything_that_is_not_a_numbered_checkpoint_directory(self, ml_stubs, tmp_path):
+        (tmp_path / "checkpoint-2").mkdir()
+        (tmp_path / "checkpoint-final").mkdir()
+        (tmp_path / "final_adapter").mkdir()
+        (tmp_path / "checkpoint-9").write_text("no soy una carpeta", encoding="utf-8")
+
+        assert _train().find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-2"
+
+    def test_the_newest_by_step_wins_over_the_newest_by_mtime(self, ml_stubs, tmp_path):
+        """Copiar una carpeta cambia las fechas; el número de paso no."""
+        import os
+        import time
+
+        (tmp_path / "checkpoint-1000").mkdir()
+        (tmp_path / "checkpoint-10").mkdir()
+        os.utime(tmp_path / "checkpoint-10", (time.time() + 100, time.time() + 100))
+
+        assert _train().find_latest_checkpoint(tmp_path) == tmp_path / "checkpoint-1000"
+
+
+class TestResolveResumeCheckpoint:
+    @pytest.mark.parametrize("value", [None, ""])
+    def test_nothing_to_resume(self, ml_stubs, tmp_path, value):
+        assert _train().resolve_resume_checkpoint(value, tmp_path) is None
+
+    def test_auto_resolves_to_the_latest(self, ml_stubs, tmp_path):
+        (tmp_path / "checkpoint-3").mkdir()
+
+        assert _train().resolve_resume_checkpoint("AUTO", tmp_path) == str(tmp_path / "checkpoint-3")
+
+    def test_auto_without_checkpoints_says_where_it_looked(self, ml_stubs, tmp_path):
+        with pytest.raises(FileNotFoundError) as excinfo:
+            _train().resolve_resume_checkpoint("auto", tmp_path)
+
+        assert str(tmp_path) in str(excinfo.value)
+
+    def test_an_explicit_path_is_kept(self, ml_stubs, tmp_path):
+        checkpoint = tmp_path / "checkpoint-3"
+        checkpoint.mkdir()
+
+        assert _train().resolve_resume_checkpoint(str(checkpoint), tmp_path) == str(checkpoint)
+
+    def test_an_explicit_path_that_does_not_exist_is_an_error(self, ml_stubs, tmp_path):
+        with pytest.raises(FileNotFoundError, match="No existe el checkpoint"):
+            _train().resolve_resume_checkpoint(str(tmp_path / "nope"), tmp_path)
+
+
 class TestSelectSamples:
     @pytest.mark.parametrize("max_samples", [None, 0, -3])
     def test_no_limit(self, ml_stubs, max_samples):
@@ -309,8 +369,46 @@ class TestMainWithoutPublishing:
 
     def test_resume_from_checkpoint_is_forwarded(self, ml_stubs, tmp_path, clean_training_env):
         config = write_config(tmp_path)
-        _train().main(["--config", str(config), "--resume-from-checkpoint", "out/checkpoint-5"])
-        assert ml_stubs.calls["train"] == ["out/checkpoint-5"]
+        checkpoint = tmp_path / "out" / "checkpoint-5"
+        checkpoint.mkdir(parents=True)
+        _train().main(["--config", str(config), "--resume-from-checkpoint", str(checkpoint)])
+        assert ml_stubs.calls["train"] == [str(checkpoint)]
+
+    def test_resume_auto_picks_the_highest_step(self, ml_stubs, tmp_path, clean_training_env, capsys):
+        config = write_config(tmp_path)
+        for step in (5, 500, 1000):
+            (tmp_path / "out" / f"checkpoint-{step}").mkdir(parents=True)
+
+        _train().main(["--config", str(config), "--resume-from-checkpoint", "auto"])
+
+        assert ml_stubs.calls["train"] == [str(tmp_path / "out" / "checkpoint-1000")]
+        assert "Reanudando desde" in capsys.readouterr().out
+
+    def test_resume_auto_from_the_yaml_works_too(self, ml_stubs, tmp_path, clean_training_env):
+        config = write_config(tmp_path, {"training": {"resume_from_checkpoint": "auto"}})
+        (tmp_path / "out" / "checkpoint-7").mkdir(parents=True)
+
+        _train().main(["--config", str(config)])
+
+        assert ml_stubs.calls["train"] == [str(tmp_path / "out" / "checkpoint-7")]
+
+    def test_resume_auto_without_checkpoints_fails_before_loading_anything(
+        self, ml_stubs, tmp_path, clean_training_env
+    ):
+        config = write_config(tmp_path)
+
+        with pytest.raises(FileNotFoundError, match="checkpoint-"):
+            _train().main(["--config", str(config), "--resume-from-checkpoint", "auto"])
+
+        # Ni modelo ni dataset: el error llega en milisegundos.
+        assert ml_stubs.calls["AutoModelForCausalLM.from_pretrained"] == []
+        assert ml_stubs.calls["load_dataset"] == []
+
+    def test_a_checkpoint_that_does_not_exist_fails_early(self, ml_stubs, tmp_path, clean_training_env):
+        config = write_config(tmp_path)
+
+        with pytest.raises(FileNotFoundError, match="No existe el checkpoint"):
+            _train().main(["--config", str(config), "--resume-from-checkpoint", str(tmp_path / "chekpoint-5")])
 
     def test_gpu_settings_when_cuda_is_available(self, stub_factory, tmp_path, clean_training_env):
         stubs = stub_factory(cuda=True, bf16=True)

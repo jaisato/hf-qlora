@@ -106,6 +106,59 @@ def load_train_eval_datasets(cfg: dict[str, Any]) -> tuple[Any, Any | None]:
     return train_dataset, eval_dataset
 
 
+CHECKPOINT_PREFIX = "checkpoint-"
+
+
+def find_latest_checkpoint(output_dir: str | Path) -> Path | None:
+    """El `checkpoint-N` con el N más alto de `output_dir`, o None si no hay ninguno.
+
+    Se ordena por el **número de paso**, no por fecha de modificación: copiar o
+    restaurar una carpeta cambia las fechas y dejaría `checkpoint-50` como el
+    más reciente por delante de `checkpoint-500`, que es reanudar el
+    entrenamiento 450 pasos atrás sin que nada lo diga. Y por número, no
+    alfabéticamente, que pondría `checkpoint-500` antes que `checkpoint-1000`.
+    """
+    directory = Path(output_dir)
+    if not directory.is_dir():
+        return None
+
+    checkpoints: list[tuple[int, Path]] = []
+    for candidate in directory.iterdir():
+        if not candidate.is_dir() or not candidate.name.startswith(CHECKPOINT_PREFIX):
+            continue
+        step = candidate.name[len(CHECKPOINT_PREFIX) :]
+        if step.isdigit():
+            checkpoints.append((int(step), candidate))
+
+    return max(checkpoints)[1] if checkpoints else None
+
+
+def resolve_resume_checkpoint(value: str | None, output_dir: str | Path) -> str | None:
+    """Traduce `--resume-from-checkpoint` a una ruta concreta.
+
+    `auto` busca el checkpoint más reciente de `output_dir`. Se resuelve al
+    principio, antes de descargar el modelo y preparar el dataset: enterarse de
+    que no había checkpoint después de diez minutos de carga es el peor momento.
+
+    Raises:
+        FileNotFoundError: si `auto` no encuentra ninguno, o si la ruta indicada
+            no existe.
+    """
+    if not value:
+        return None
+    if value.strip().lower() == "auto":
+        latest = find_latest_checkpoint(output_dir)
+        if latest is None:
+            raise FileNotFoundError(
+                f"--resume-from-checkpoint auto no encontró ningún {CHECKPOINT_PREFIX}* en {output_dir}. "
+                "Entrena sin reanudar, o indica la carpeta del checkpoint."
+            )
+        return str(latest)
+    if not Path(value).is_dir():
+        raise FileNotFoundError(f"No existe el checkpoint {value}.")
+    return value
+
+
 def _write_json(path: str | Path, data: dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,7 +270,11 @@ def build_sft_config_kwargs(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Entrena un adaptador QLoRA con TRL SFTTrainer.")
     parser.add_argument("--config", default="configs/qwen15b_8gb.yaml", help="Ruta YAML de configuración.")
-    parser.add_argument("--resume-from-checkpoint", default=None, help="Checkpoint local para reanudar.")
+    parser.add_argument(
+        "--resume-from-checkpoint",
+        default=None,
+        help="Carpeta del checkpoint desde el que reanudar, o 'auto' para el más reciente de output_dir.",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -246,6 +303,15 @@ def main(argv: list[str] | None = None) -> None:
         )
     if push_to_hub and not hub_token:
         raise ValueError("hub.push_to_hub está activo pero falta HF_TOKEN.")
+
+    # Igual que la comprobación del Hub: si se pide reanudar y no hay de dónde,
+    # que se sepa ahora y no después de cargar modelo y dataset.
+    output_dir = train_cfg.get("output_dir", "outputs/run")
+    resume_checkpoint = resolve_resume_checkpoint(
+        args.resume_from_checkpoint or train_cfg.get("resume_from_checkpoint"), output_dir
+    )
+    if resume_checkpoint:
+        console.print(f"Reanudando desde {resume_checkpoint}")
 
     cuda = bool(torch.cuda.is_available())
     if cuda:
@@ -276,7 +342,6 @@ def main(argv: list[str] | None = None) -> None:
 
     peft_config = build_peft_config(cfg.get("lora", {}))
 
-    output_dir = train_cfg.get("output_dir", "outputs/run")
     final_adapter_dir = train_cfg.get("final_adapter_dir", str(Path(output_dir) / "final_adapter"))
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
@@ -306,7 +371,6 @@ def main(argv: list[str] | None = None) -> None:
         peft_config=peft_config,
     )
 
-    resume_checkpoint = args.resume_from_checkpoint or train_cfg.get("resume_from_checkpoint")
     try:
         train_output = trainer.train(resume_from_checkpoint=resume_checkpoint)
     except Exception as exc:
