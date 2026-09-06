@@ -338,3 +338,18 @@ class TestApi:
                 assert streamed.headers["content-type"].startswith("text/event-stream")
                 body = "".join(streamed.iter_text())
             assert body.rstrip().endswith("[DONE]")
+
+            openai = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "tiny",
+                    "messages": [{"role": "user", "content": "hola"}],
+                    "max_tokens": 3,
+                    "temperature": 0,
+                },
+            )
+            assert openai.status_code == 200, openai.text
+            payload = openai.json()
+            assert payload["object"] == "chat.completion"
+            assert payload["choices"][0]["message"]["role"] == "assistant"
+            assert payload["usage"]["prompt_tokens"] > 0

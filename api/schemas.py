@@ -153,3 +153,77 @@ class GenerateResponse(BaseModel):
     # cupiera en la ventana de contexto (los más antiguos primero, como en el
     # CLI). 0 si se envió tal cual llegó.
     trimmed_messages: int = 0
+
+
+def _total_chars(messages: list[ChatMessage], prompt: str = "") -> int:
+    return len(prompt) + sum(len(message.content) for message in messages)
+
+
+class ChatCompletionRequest(BaseModel):
+    """El subconjunto de `POST /v1/chat/completions` de OpenAI que se sirve.
+
+    Se admiten `model`, `messages`, `max_tokens` / `max_completion_tokens`,
+    `temperature`, `top_p` y `stream`. Los campos que OpenAI acepta y aquí no
+    cambian nada (`stop`, `seed`, `logprobs`, `tools`, `presence_penalty`,
+    `frequency_penalty`...) se **ignoran**: rechazarlos rompería a clientes que
+    los mandan por defecto, y fingir que se aplican sería peor. `n` sí se
+    rechaza por encima de 1, porque devolver una sola respuesta cuando se piden
+    varias es un resultado distinto del pedido, no un matiz.
+    """
+
+    # `extra="ignore"` (el de por defecto en pydantic) es deliberado: ver arriba.
+    model: str | None = None
+    messages: list[ChatMessage] = Field(min_length=1, max_length=MAX_MESSAGES)
+    # OpenAI renombró `max_tokens` a `max_completion_tokens`; se admiten los dos.
+    max_tokens: int | None = Field(default=None, ge=1, le=4096)
+    max_completion_tokens: int | None = Field(default=None, ge=1, le=4096)
+    temperature: float = Field(default=0.7, ge=0.0, le=5.0)
+    top_p: float = Field(default=0.9, ge=0.0, le=1.0)
+    n: int = Field(default=1, ge=1, le=1, description="Sólo se admite una respuesta por petición.")
+    stream: bool = False
+
+    @model_validator(mode="after")
+    def _within_budget(self) -> ChatCompletionRequest:
+        total = _total_chars(self.messages)
+        if total > MAX_TOTAL_CHARS:
+            raise ValueError(f"la conversación suma {total} caracteres y el máximo es {MAX_TOTAL_CHARS}")
+        if self.top_p == 0.0 and self.temperature > 0.0:
+            raise ValueError("top_p must be greater than 0 unless temperature is 0 (greedy decoding)")
+        return self
+
+    def to_generate_request(self) -> GenerateRequest:
+        """La misma petición en el formato propio, que es el que sirve la API."""
+        return GenerateRequest(
+            messages=self.messages,
+            max_new_tokens=self.max_completion_tokens or self.max_tokens or 256,
+            temperature=self.temperature,
+            top_p=self.top_p,
+        )
+
+
+class ChatCompletionUsage(BaseModel):
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+class ChatCompletionMessage(BaseModel):
+    role: Literal["assistant"] = "assistant"
+    content: str
+
+
+class ChatCompletionChoice(BaseModel):
+    index: int = 0
+    message: ChatCompletionMessage
+    # "stop" cuando el modelo terminó solo; "length" cuando se agotó
+    # max_tokens, que es lo que un cliente necesita para saber si continuar.
+    finish_reason: Literal["stop", "length"] = "stop"
+
+
+class ChatCompletionResponse(BaseModel):
+    id: str
+    object: Literal["chat.completion"] = "chat.completion"
+    created: int
+    model: str
+    choices: list[ChatCompletionChoice]
+    usage: ChatCompletionUsage

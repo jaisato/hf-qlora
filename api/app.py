@@ -6,17 +6,24 @@ import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Iterator
+import time
+import uuid
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from fastapi import FastAPI, HTTPException, Response, status
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from api.schemas import (
     GENERATION_QUEUE_TIMEOUT_S,
+    ChatCompletionChoice,
+    ChatCompletionMessage,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatCompletionUsage,
     ChatMessage,
     GenerateRequest,
     GenerateResponse,
@@ -30,7 +37,13 @@ from src.chat import (
     trim_history_to_budget,
     validate_conversation_roles,
 )
-from src.infer import PreparedPrompt, generate_text, prepare_prompt, stream_tokens
+from src.infer import (
+    PreparedPrompt,
+    generate_from_prepared,
+    generate_text,
+    prepare_prompt,
+    stream_tokens,
+)
 from src.model_loader import load_model_for_inference
 from src.oom import free_cuda_cache, oom_exception_types
 
@@ -475,4 +488,187 @@ async def generate_stream(req: GenerateRequest) -> StreamingResponse:
         _stream_generation(prepared, dropped, req),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
+    )
+
+
+# --- Compatibilidad con la API de OpenAI -------------------------------------
+#
+# `POST /v1/chat/completions` deja que cualquier cliente hecho para OpenAI
+# (el SDK oficial, LangChain, una extensión del editor) apunte aquí cambiando
+# `base_url`. Por dentro es la misma ruta de generación que `/generate`: mismo
+# turno, mismos límites, mismo recorte y mismo trato del OOM. Lo único propio
+# es la forma de la petición y de la respuesta.
+
+
+def _openai_error(status: int, message: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """El cuerpo de error que esperan los clientes de OpenAI.
+
+    FastAPI devuelve `{"detail": ...}`, que esos clientes no saben leer: se
+    quedan sin mensaje y enseñan un error genérico.
+    """
+    kind = {400: "invalid_request_error", 422: "invalid_request_error", 503: "server_error"}.get(status, "api_error")
+    return JSONResponse(
+        status_code=status,
+        content={"error": {"message": message, "type": kind, "code": status}},
+        headers=dict(headers) if headers else None,
+    )
+
+
+def _completion_id() -> str:
+    return f"chatcmpl-{uuid.uuid4().hex}"
+
+
+def _finish_reason(completion_tokens: int, max_new_tokens: int) -> Literal["stop", "length"]:
+    return "length" if completion_tokens >= max_new_tokens else "stop"
+
+
+def _complete(
+    model: Any,
+    tokenizer: Any,
+    conversation: list[Message],
+    system_prompt: str | None,
+    req: GenerateRequest,
+) -> tuple[str, int, int]:
+    """Genera la respuesta entera; devuelve `(texto, tokens de prompt, tokens generados)`."""
+    prepared, _ = _trim_and_prepare(model, tokenizer, conversation, system_prompt, req)
+    text = generate_from_prepared(
+        model,
+        tokenizer,
+        prepared,
+        max_new_tokens=req.max_new_tokens,
+        temperature=req.temperature,
+        top_p=req.top_p,
+        repetition_penalty=req.repetition_penalty,
+    )
+    completion_tokens = len(tokenizer(text)["input_ids"]) if text else 0
+    return text, prepared.prompt_tokens, completion_tokens
+
+
+def _chunk(completion_id: str, created: int, model: str, delta: dict[str, Any], finish: str | None) -> str:
+    return sse_event(
+        {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
+    )
+
+
+async def _stream_chat_completion(
+    prepared: PreparedPrompt,
+    req: GenerateRequest,
+    *,
+    completion_id: str,
+    created: int,
+    model_name: str,
+) -> AsyncIterator[str]:
+    """Los `chat.completion.chunk` de OpenAI: papel, contenido y cierre."""
+    stop = threading.Event()
+    generated = 0
+    try:
+        yield _chunk(completion_id, created, model_name, {"role": "assistant"}, None)
+        tokens = stream_tokens(
+            state["model"],
+            state["tokenizer"],
+            prepared,
+            max_new_tokens=req.max_new_tokens,
+            temperature=req.temperature,
+            top_p=req.top_p,
+            repetition_penalty=req.repetition_penalty,
+            stop=stop,
+        )
+        async for delta in _aiter(tokens):
+            generated += 1
+            yield _chunk(completion_id, created, model_name, {"content": delta}, None)
+        yield _chunk(completion_id, created, model_name, {}, _finish_reason(generated, req.max_new_tokens))
+        yield SSE_DONE
+    except OOM_ERRORS as exc:
+        free_cuda_cache()
+        log.warning("Sin memoria durante el streaming (%s); caché de CUDA liberada.", type(exc).__name__)
+        yield sse_event({"error": {"message": "Sin memoria en el dispositivo para esta petición.", "code": 503}})
+        yield SSE_DONE
+    finally:
+        stop.set()
+        _release_generation_slot()
+
+
+@app.post("/v1/chat/completions", response_model=None)
+async def chat_completions(body: ChatCompletionRequest) -> Any:
+    """Endpoint compatible con OpenAI, con y sin `stream`."""
+    req = body.to_generate_request()
+    created = int(time.time())
+    completion_id = _completion_id()
+    # Se devuelve el modelo que pidió el cliente, si lo pidió: hay clientes que
+    # comprueban que coincida. Sin él, el que de verdad está sirviendo.
+    model_name = body.model or str(state.get("base_model_id"))
+
+    try:
+        _require_model()
+        system_prompt, conversation = _conversation_from(req)
+        await _take_generation_slot()
+    except HTTPException as exc:
+        return _openai_error(exc.status_code, str(exc.detail), exc.headers)
+
+    if body.stream:
+        try:
+            prepared, _ = await run_in_threadpool(
+                _trim_and_prepare,
+                state["model"],
+                state["tokenizer"],
+                conversation,
+                system_prompt,
+                req,
+            )
+        except ContextBudgetExceeded as exc:
+            _release_generation_slot()
+            return _openai_error(422, str(exc))
+        except BaseException:
+            _release_generation_slot()
+            raise
+
+        return StreamingResponse(
+            _stream_chat_completion(prepared, req, completion_id=completion_id, created=created, model_name=model_name),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+
+    try:
+        text, prompt_tokens, completion_tokens = await run_in_threadpool(
+            _complete,
+            state["model"],
+            state["tokenizer"],
+            conversation,
+            system_prompt,
+            req,
+        )
+    except ContextBudgetExceeded as exc:
+        return _openai_error(422, str(exc))
+    except OOM_ERRORS as exc:
+        free_cuda_cache()
+        log.warning("Sin memoria al generar (%s); caché de CUDA liberada.", type(exc).__name__)
+        return _openai_error(
+            503,
+            "Sin memoria en el dispositivo para esta petición. Reduce max_tokens o el historial.",
+            {"Retry-After": RETRY_AFTER_BUSY_S},
+        )
+    finally:
+        _release_generation_slot()
+
+    return ChatCompletionResponse(
+        id=completion_id,
+        created=created,
+        model=model_name,
+        choices=[
+            ChatCompletionChoice(
+                message=ChatCompletionMessage(content=text),
+                finish_reason=_finish_reason(completion_tokens, req.max_new_tokens),
+            )
+        ],
+        usage=ChatCompletionUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
     )

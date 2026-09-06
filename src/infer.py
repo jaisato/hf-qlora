@@ -101,6 +101,33 @@ def sampling_kwargs(
     }
 
 
+def generate_from_prepared(
+    model: Any,
+    tokenizer: Any,
+    prepared: PreparedPrompt,
+    *,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+) -> str:
+    """Genera a partir de un prompt ya preparado y devuelve sólo el texto nuevo."""
+    with torch.inference_mode():
+        output = model.generate(
+            **prepared.inputs,
+            **sampling_kwargs(
+                tokenizer,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            ),
+        )
+
+    new_tokens = output[0][prepared.inputs["input_ids"].shape[-1] :]
+    return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
+
+
 def generate_text(
     model: Any,
     tokenizer: Any,
@@ -120,21 +147,15 @@ def generate_text(
         history=history,
         max_new_tokens=max_new_tokens,
     )
-
-    with torch.inference_mode():
-        output = model.generate(
-            **prepared.inputs,
-            **sampling_kwargs(
-                tokenizer,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                repetition_penalty=repetition_penalty,
-            ),
-        )
-
-    new_tokens = output[0][prepared.inputs["input_ids"].shape[-1] :]
-    return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
+    return generate_from_prepared(
+        model,
+        tokenizer,
+        prepared,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        repetition_penalty=repetition_penalty,
+    )
 
 
 class StopWhenSet(StoppingCriteria):

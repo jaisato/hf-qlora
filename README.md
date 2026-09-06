@@ -15,7 +15,7 @@ Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU N
 - Dataset local JSONL de ejemplo.
 - Entrenamiento con W&B offline por defecto.
 - Publicación opcional a Hugging Face Hub usando `HF_TOKEN`.
-- API local FastAPI para inferencia, con carga del modelo en segundo plano, `/health` real y respuesta en streaming (SSE).
+- API local FastAPI para inferencia, con carga del modelo en segundo plano, `/health` real, respuesta en streaming (SSE) y un endpoint compatible con OpenAI.
 - Script CLI para chat/inferencia.
 - Script para mergear el adaptador LoRA.
 - Dependencias fijadas (`requirements.lock`), `ruff`, `mypy`, `pytest` con cobertura y CI en GitHub Actions.
@@ -263,6 +263,47 @@ instancia durante el arranque:
 ```bash
 curl -i http://localhost:8000/health
 ```
+
+### Endpoint compatible con OpenAI
+
+`POST /v1/chat/completions` sirve el subconjunto de la API de OpenAI que este
+kit puede cumplir, para que cualquier cliente pensado para ella -el SDK oficial,
+LangChain, una extensión del editor- apunte aquí cambiando `base_url`:
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen-qlora","messages":[{"role":"user","content":"¿Qué es QLoRA?"}],"max_tokens":180}'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="no-hace-falta")
+respuesta = client.chat.completions.create(
+    model="qwen-qlora",
+    messages=[{"role": "user", "content": "¿Qué es QLoRA?"}],
+    stream=True,
+)
+```
+
+| Campo | Qué hace aquí |
+|-------|----------------|
+| `messages` | La conversación, con las mismas reglas que `/generate`: un `system` opcional al principio, papeles alternos y último turno `user`. |
+| `max_tokens` / `max_completion_tokens` | Tokens de respuesta (máx. 4096). Gana el segundo si vienen los dos. |
+| `temperature`, `top_p` | Igual que en `/generate`. |
+| `stream` | `true` devuelve `chat.completion.chunk` por SSE terminando en `data: [DONE]`. |
+| `model` | Se devuelve tal cual en la respuesta (hay clientes que lo comprueban). El modelo que se sirve lo fija `BASE_MODEL_ID`/`ADAPTER_DIR_OR_REPO`, no la petición. |
+| `n` | Sólo `1`: pedir más responde 422 en vez de devolver menos de lo pedido en silencio. |
+| `stop`, `seed`, `logprobs`, `tools`, `presence_penalty`, `frequency_penalty`... | Se **ignoran**. Rechazarlos rompería a clientes que los mandan por defecto; aplicarlos a medias sería peor. |
+
+`finish_reason` es `length` cuando se agotó `max_tokens` y `stop` cuando el
+modelo terminó solo. La respuesta trae `usage` con los tokens de prompt y de
+respuesta contados con el tokenizador. Los errores usan el cuerpo que esperan
+esos clientes (`{"error": {"message", "type", "code"}}`); las respuestas 422 de
+validación del propio cuerpo (un `role` inexistente, por ejemplo) llegan con el
+formato de FastAPI. No hay autenticación: es un servidor local, y cualquier
+`api_key` vale.
 
 ### Variables de entorno de la API
 
@@ -576,7 +617,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 ```text
 .
 ├── api/
-│   ├── app.py                 FastAPI: /health, /generate y /generate/stream
+│   ├── app.py                 FastAPI: /health, /generate, /generate/stream y /v1/chat/completions
 │   └── schemas.py             Modelos de petición/respuesta y lectura del entorno
 ├── configs/
 │   ├── qwen05b_smoke.yaml

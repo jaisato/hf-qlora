@@ -203,6 +203,19 @@ class TestStreamEndpoint:
             # El turno queda libre pese al fallo.
             assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
 
+    def test_an_unexpected_error_before_streaming_does_not_leak_the_slot(self, client, app_module, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("algo inesperado")
+
+        monkeypatch.setattr(app_module, "_trim_and_prepare", boom)
+
+        with pytest.raises(RuntimeError, match="algo inesperado"):
+            client.post("/generate/stream", json={"prompt": "hola"})
+
+        monkeypatch.undo()
+        # Si el turno se hubiera quedado tomado, ésta agotaría la espera.
+        assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+
     def test_the_request_limits_apply_the_same(self, client):
         response = client.post("/generate/stream", json={"prompt": "hola", "max_new_tokens": 99999})
 
