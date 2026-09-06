@@ -210,6 +210,29 @@ class TestValidateFile:
 
         assert [p.kind for p in report.problems] == [KIND_ROLES]
 
+    def test_a_completion_of_two_assistant_turns(self, tmp_path):
+        """Cada mensaje tiene el papel permitido, y la respuesta sigue mal.
+
+        Pegados al prompt, dos assistant seguidos rompen la alternancia que
+        exigen las plantillas estrictas -Mistral entre ellas-: el entrenamiento
+        falla al aplicarla, o con una plantilla permisiva entrena contra un
+        objetivo mal formado. Una respuesta es un turno.
+        """
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "Hola"}],
+                "completion": [
+                    {"role": "assistant", "content": "Buenas"},
+                    {"role": "assistant", "content": "¿En qué ayudo?"},
+                ],
+            }
+        ]
+
+        report = validate_file(write_jsonl(tmp_path, rows))
+
+        assert [p.kind for p in report.problems] == [KIND_ROLES]
+        assert "un solo turno" in report.problems[0].message
+
     def test_a_well_formed_completion_passes(self, tmp_path):
         rows = [
             {

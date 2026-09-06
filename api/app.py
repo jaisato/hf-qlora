@@ -13,7 +13,9 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import torch
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -300,6 +302,26 @@ async def _take_generation_slot() -> None:
     """
     # `_require_model()` ya ha respondido 503 si el semáforo no existe.
     assert generation_slot is not None
+
+    if GENERATION_QUEUE_TIMEOUT_S <= 0:
+        # "Sin cola" es no esperar, no rechazar siempre. `wait_for(..., 0)`
+        # cancela la corrutina antes de que llegue a correr aunque el turno
+        # esté libre, así que con GENERATION_QUEUE_TIMEOUT_S=0 -documentado
+        # como válido- todas las peticiones respondían 503 con el modelo
+        # ocioso. Entre estas dos líneas no hay ningún punto de espera: si el
+        # semáforo no está tomado, acquire() vuelve sin ceder el control, de
+        # modo que nadie puede colarse en medio.
+        if generation_slot.locked():
+            raise HTTPException(
+                status_code=503,
+                detail="El modelo está ocupado; inténtalo de nuevo.",
+                headers={"Retry-After": RETRY_AFTER_BUSY_S},
+            )
+
+        await generation_slot.acquire()
+
+        return
+
     try:
         await asyncio.wait_for(generation_slot.acquire(), timeout=GENERATION_QUEUE_TIMEOUT_S)
     except (asyncio.TimeoutError, TimeoutError):
@@ -536,6 +558,41 @@ def _openai_error(status: int, message: str, headers: Mapping[str, str] | None =
         content={"error": {"message": message, "type": kind, "code": status}},
         headers=dict(headers) if headers else None,
     )
+
+
+# Las rutas cuyos errores viajan en el sobre de OpenAI. Prefijo, no igualdad:
+# la ruta es una sola hoy, y añadir /v1/completions no debería requerir
+# acordarse de esto.
+OPENAI_PREFIX = "/v1/"
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """El sobre de OpenAI también para lo que rechaza el esquema.
+
+    Un cuerpo que no pasa la validación de pydantic -`n=2`, `messages` vacío,
+    un `max_tokens` fuera de rango- ni siquiera llega al endpoint, así que la
+    respuesta era el `{"detail": [...]}` de FastAPI: justo la forma que
+    `_openai_error` existe para no devolver, y en el caso más frecuente de
+    todos. Fuera de /v1 se conserva la forma de siempre.
+    """
+    if not request.url.path.startswith(OPENAI_PREFIX):
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors())})
+
+    return _openai_error(422, _describe_validation(exc))
+
+
+def _describe_validation(exc: RequestValidationError) -> str:
+    """Los errores de pydantic en una línea, campo por campo."""
+    parts = []
+
+    for error in exc.errors():
+        # El primer elemento de loc es de dónde viene ("body"), no un campo.
+        field = ".".join(str(piece) for piece in error.get("loc", ())[1:])
+        message = str(error.get("msg", "invalid"))
+        parts.append(f"{field}: {message}" if field else message)
+
+    return "; ".join(parts) or "petición inválida"
 
 
 def _completion_id() -> str:

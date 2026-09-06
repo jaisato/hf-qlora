@@ -80,6 +80,38 @@ def test_rejects_with_503_when_the_wait_exceeds_the_timeout(client, app_module, 
     assert 503 in codes
 
 
+def test_a_zero_timeout_serves_an_idle_server_and_refuses_a_busy_one(client, app_module, monkeypatch):
+    """0 es "sin cola", no "rechaza siempre".
+
+    `wait_for(acquire(), timeout=0)` cancela la corrutina antes de que llegue a
+    correr aunque el turno esté libre, así que con el valor que la propia
+    validación documenta como válido todas las peticiones respondían 503 con
+    el modelo ocioso.
+    """
+    monkeypatch.setattr(app_module, "GENERATION_QUEUE_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: "respuesta")
+
+    # Servidor ocioso: se atiende, y varias veces seguidas.
+    assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+    assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+
+    # Ocupado: se rechaza al instante, sin esperar.
+    monkeypatch.setattr(app_module, "generate_text", lambda *a, **kw: (time.sleep(0.4), "respuesta")[1])
+    codes = []
+
+    def call():
+        codes.append(client.post("/generate", json={"prompt": "hola"}).status_code)
+
+    threads = [threading.Thread(target=call) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert 200 in codes
+    assert 503 in codes
+
+
 def test_the_slot_is_released_when_generation_raises(client, app_module, monkeypatch):
     """Un fallo de generación no puede dejar el turno tomado para siempre."""
 

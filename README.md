@@ -315,7 +315,7 @@ formato de FastAPI. No hay autenticación: es un servidor local, y cualquier
 | `TRUST_REMOTE_CODE` | `false` | Ejecutar el código del repo del modelo. Sólo para modelos que no están en transformers. |
 | `MIXED_PRECISION` | `auto` | `auto`, `bf16`, `fp16` o `fp32`. |
 | `ATTN_IMPLEMENTATION` | `sdpa` | Implementación de atención (`sdpa`, `eager`, `flash_attention_2`). |
-| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. |
+| `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. `0` es «sin cola»: se atiende si el turno está libre y se rechaza al instante si no lo está, sin esperar. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
@@ -470,7 +470,9 @@ Recorre cada fila con la misma función que el entrenamiento
 - **distribución de formatos** (`instruction/output`, `prompt/completion`, `messages`, `desconocido`);
 - **filas que el entrenamiento no podrá convertir**, con su número de línea y el
   motivo: JSON inválido, campos vacíos, sin turno `user`, sin turno `assistant`,
-  papeles que no alternan, columnas que no encajan con ningún formato;
+  papeles que no alternan, una respuesta objetivo con más de un turno
+  `assistant` (pegada al prompt rompe la alternancia que exigen las plantillas
+  estrictas), columnas que no encajan con ningún formato;
 - **duplicados**, agrupados por las líneas que comparten prompt y respuesta;
 - **percentiles de longitud** (p50/p90/p95/p99) y cuántos ejemplos pasan de
   `training.max_length`, que son los que se truncan al entrenar.

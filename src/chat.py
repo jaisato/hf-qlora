@@ -110,6 +110,14 @@ def validate_completion_roles(messages: list[Message]) -> None:
                 f"la respuesta objetivo sólo admite mensajes assistant; el mensaje {idx} es {role!r}"
             )
 
+    # Y uno solo. Dos assistant seguidos pasaban el bucle de arriba -el papel
+    # es el permitido en los dos- pero pegados al prompt rompen la alternancia
+    # que exigen las plantillas estrictas (Mistral entre ellas): el
+    # entrenamiento falla al aplicarla, o con una plantilla permisiva entrena
+    # contra un objetivo mal formado. Una respuesta es un turno.
+    if len(turns) > 1:
+        raise InvalidConversation(f"la respuesta objetivo es un solo turno assistant; llegaron {len(turns)}")
+
 
 def resolve_context_limit(model: Any, tokenizer: Any) -> int | None:
     """Ventana de contexto utilizable, o None si no se puede determinar.

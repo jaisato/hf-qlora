@@ -151,6 +151,39 @@ class TestNonStreaming:
         assert error["code"] == 422
         assert "alternar" in error["message"]
 
+    @pytest.mark.parametrize(
+        ("body", "field"),
+        [
+            ({"messages": MESSAGES, "n": 2}, "n"),
+            ({"messages": []}, "messages"),
+            ({"messages": MESSAGES, "max_tokens": 0}, "max_tokens"),
+            ({"messages": MESSAGES, "temperature": 99}, "temperature"),
+        ],
+    )
+    def test_what_the_schema_rejects_uses_the_openai_envelope_too(self, client, body, field):
+        """Un cuerpo que no pasa pydantic no llega al endpoint.
+
+        FastAPI respondía entonces con su `{"detail": [...]}` - justo la forma
+        que _openai_error existe para no devolver, y en el caso más frecuente
+        de todos: un cliente de OpenAI se queda sin mensaje y enseña un error
+        genérico.
+        """
+        response = client.post("/v1/chat/completions", json=body)
+
+        assert response.status_code == 422
+        assert "detail" not in response.json()
+        error = response.json()["error"]
+        assert error["type"] == "invalid_request_error"
+        assert error["code"] == 422
+        assert field in error["message"]
+
+    def test_other_routes_keep_the_fastapi_error_shape(self, client):
+        """Fuera de /v1 nadie espera el sobre de OpenAI."""
+        response = client.post("/generate", json={"prompt": "hola", "max_new_tokens": 0})
+
+        assert response.status_code == 422
+        assert "detail" in response.json()
+
     def test_only_a_system_message_is_an_openai_error(self, client):
         response = client.post("/v1/chat/completions", json={"messages": [{"role": "system", "content": "Hola"}]})
 
