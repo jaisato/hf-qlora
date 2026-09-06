@@ -99,6 +99,22 @@ class TestNonStreaming:
         assert usage["prompt_tokens"] > 0
         assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
 
+    def test_usage_counts_the_tokens_generated_not_the_text_retokenized(self, client):
+        """`completion_tokens` sale de `generate`, no de volver a tokenizar.
+
+        Decodificar con `skip_special_tokens=True` y recontar el texto mide
+        otra cosa: el EOS ya no está y muchos tokenizadores añaden un BOS al
+        codificar. Una respuesta terminada por el modelo podía así llegar a
+        `max_new_tokens` al recontarla y cerrarse con `finish_reason:
+        "length"`. El doble genera tres tokens cuyo texto son cinco
+        caracteres, y el tokenizador falso da un id por carácter.
+        """
+        body = client.post("/v1/chat/completions", json={"messages": MESSAGES}).json()
+
+        assert body["choices"][0]["message"]["content"] == "7 8 9"
+        assert body["usage"]["completion_tokens"] == 3
+        assert body["choices"][0]["finish_reason"] == "stop"
+
     def test_without_model_it_reports_the_one_being_served(self, client, app_module):
         body = client.post("/v1/chat/completions", json={"messages": MESSAGES}).json()
 

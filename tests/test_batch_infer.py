@@ -79,7 +79,17 @@ class TestRowToRequest:
 
     @pytest.mark.parametrize(
         "row",
-        [{}, {"prompt": "  "}, {"messages": []}, {"messages": "no soy una lista"}, {"messages": [{"role": "system"}]}],
+        [
+            {},
+            {"prompt": "  "},
+            {"messages": []},
+            {"messages": "no soy una lista"},
+            # Una lista de mensajes plausible a la vista, y un AttributeError
+            # en cuanto se le pide `.get`: reventaba la lectura entera del
+            # fichero antes de generar nada.
+            {"messages": ["hola"]},
+            {"messages": [{"role": "user", "content": "Uno"}, "y otro"]},
+        ],
     )
     def test_rows_that_are_not_a_request(self, batch_infer, row):
         from src.data_utils import UnknownFormat
@@ -87,11 +97,33 @@ class TestRowToRequest:
         with pytest.raises(UnknownFormat):
             batch_infer.row_to_request(row, line=1)
 
-    def test_messages_with_bad_roles(self, batch_infer):
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [{"role": "assistant", "content": "Hola"}],
+            # Sólo system: no hay turno de usuario al que responder.
+            [{"role": "system"}],
+            # Varios system, y uno en medio. Validar los papeles después de
+            # apartarlos dejaba pasar las dos: la conversación se
+            # reinterpretaba en silencio quedándose con el último system,
+            # aunque el modelo nunca vio esa forma al entrenar.
+            [
+                {"role": "system", "content": "A"},
+                {"role": "system", "content": "B"},
+                {"role": "user", "content": "Uno"},
+            ],
+            [
+                {"role": "user", "content": "Uno"},
+                {"role": "system", "content": "En medio"},
+                {"role": "user", "content": "Dos"},
+            ],
+        ],
+    )
+    def test_messages_with_bad_roles(self, batch_infer, messages):
         from src.chat import InvalidConversation
 
         with pytest.raises(InvalidConversation):
-            batch_infer.row_to_request({"messages": [{"role": "assistant", "content": "Hola"}]}, line=1)
+            batch_infer.row_to_request({"messages": messages}, line=1)
 
 
 class TestReadingAndResuming:

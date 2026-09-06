@@ -110,8 +110,17 @@ def generate_from_prepared(
     temperature: float = 0.7,
     top_p: float = 0.9,
     repetition_penalty: float = 1.05,
+    usage: StreamUsage | None = None,
 ) -> str:
-    """Genera a partir de un prompt ya preparado y devuelve sólo el texto nuevo."""
+    """Genera a partir de un prompt ya preparado y devuelve sólo el texto nuevo.
+
+    Con `usage`, además, cuántos tokens ha generado: los de verdad, los que
+    salieron de `generate`. Contarlos volviendo a tokenizar el texto ya
+    decodificado no cuenta lo mismo -`skip_special_tokens` se ha llevado el EOS
+    por delante y muchos tokenizadores añaden un BOS al codificar-, de modo que
+    una respuesta terminada por el modelo podía llegar a `max_new_tokens` al
+    recontarla y cerrarse con `finish_reason: "length"`.
+    """
     with torch.inference_mode():
         output = model.generate(
             **prepared.inputs,
@@ -125,6 +134,8 @@ def generate_from_prepared(
         )
 
     new_tokens = output[0][prepared.inputs["input_ids"].shape[-1] :]
+    if usage is not None:
+        usage.completion_tokens = len(new_tokens)
     return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
 
 

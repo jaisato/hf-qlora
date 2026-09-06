@@ -26,7 +26,7 @@ from typing import Any
 import torch
 from rich.console import Console
 
-from src.chat import Message
+from src.chat import ContextBudgetExceeded, Message
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import DatasetRowError, to_prompt_completion
@@ -182,6 +182,11 @@ def evaluate(
     """Recorre los ejemplos midiendo la pérdida, y genera los primeros `samples`."""
     result = EvaluationResult()
     generation = generation or {}
+    # Los ejemplos que la pasada de pérdida sí pudo usar. Muestrear de la lista
+    # original volvía a coger los que acababa de descartar por largos, y
+    # `_sample` sobre uno de ellos lanza ContextBudgetExceeded: la evaluación
+    # entera se iba al traste sin llegar a escribir metrics.json.
+    usable: list[Example] = []
 
     for example in examples:
         full_ids, prompt_length = encode_example(tokenizer, example)
@@ -198,11 +203,24 @@ def evaluate(
             result.skipped_too_long += 1
             continue
         result.examples += 1
+        usable.append(example)
         result.completion_tokens += tokens
         result.loss_sum += forward_loss(model, full_ids, prompt_length) * tokens
 
-    for example in examples[:samples]:
-        result.samples.append(_sample(model, tokenizer, example, generation))
+    for example in usable[:samples]:
+        # Caber para medir la pérdida (prompt + respuesta) no es caber para
+        # generar (prompt + presupuesto de tokens nuevos), así que el fallo
+        # sigue siendo posible; se anota en su muestra y las demás siguen.
+        try:
+            result.samples.append(_sample(model, tokenizer, example, generation))
+        except ContextBudgetExceeded as exc:
+            result.samples.append(
+                {
+                    "prompt": "\n".join(str(message.get("content", "")) for message in example.prompt),
+                    "reference": "\n".join(str(message.get("content", "")) for message in example.completion),
+                    "error": str(exc),
+                }
+            )
     return result
 
 

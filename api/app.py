@@ -540,6 +540,9 @@ def _complete(
 ) -> tuple[str, int, int]:
     """Genera la respuesta entera; devuelve `(texto, tokens de prompt, tokens generados)`."""
     prepared, _ = _trim_and_prepare(model, tokenizer, conversation, system_prompt, req)
+    # El contador lo llena `generate`, como en el streaming. Volver a tokenizar
+    # el texto decodificado contaba otra cosa.
+    usage = StreamUsage()
     text = generate_from_prepared(
         model,
         tokenizer,
@@ -548,9 +551,9 @@ def _complete(
         temperature=req.temperature,
         top_p=req.top_p,
         repetition_penalty=req.repetition_penalty,
+        usage=usage,
     )
-    completion_tokens = len(tokenizer(text)["input_ids"]) if text else 0
-    return text, prepared.prompt_tokens, completion_tokens
+    return text, prepared.prompt_tokens, usage.completion_tokens
 
 
 def _chunk(completion_id: str, created: int, model: str, delta: dict[str, Any], finish: str | None) -> str:

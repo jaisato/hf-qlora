@@ -75,17 +75,24 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
     if messages is not None:
         if not isinstance(messages, list) or not messages:
             raise UnknownFormat("messages tiene que ser una lista de mensajes no vacía.")
-        system = [str(m.get("content", "")) for m in messages if m.get("role") == "system"]
-        history: list[Message] = [
-            {"role": str(m.get("role")), "content": str(m.get("content", ""))}
-            for m in messages
-            if m.get("role") != "system"
+        if not all(isinstance(message, dict) for message in messages):
+            # `["hola"]` es una lista de mensajes plausible a la vista y un
+            # AttributeError en cuanto se le pide `.get`. Sin esto, una sola
+            # fila así reventaba la lectura entera antes de generar nada, en
+            # vez de quedarse en la lista de fallos como cualquier otra.
+            raise UnknownFormat("cada elemento de messages tiene que ser un objeto con role y content.")
+
+        sent: list[Message] = [
+            {"role": str(message.get("role")), "content": str(message.get("content", ""))} for message in messages
         ]
-        if not history:
-            raise UnknownFormat("messages no trae ningún turno de usuario.")
-        # Misma exigencia que la API: papeles alternos acabando en `user`.
-        validate_conversation_roles(history)
-        return Row(identifier, str(history[-1]["content"]), system[-1] if system else None, history)
+        # Sobre la secuencia tal cual llegó, como en la API: validarla después
+        # de quitar los system deja pasar una fila con varios, o con uno en
+        # medio, que se reinterpreta en silencio quedándose con el último.
+        validate_conversation_roles(sent)
+
+        system = [message["content"] for message in sent if message["role"] == "system"]
+        history: list[Message] = [message for message in sent if message["role"] != "system"]
+        return Row(identifier, str(history[-1]["content"]), system[0] if system else None, history)
 
     text = _clean(row.get("prompt")) or _clean(row.get("instruction")) or _clean(row.get("question"))
     if not text:
