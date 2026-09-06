@@ -39,6 +39,33 @@ class TestDefaultsAndResolution:
         named = validate_config({"project_name": "p", "training": {"run_name": "r"}})
         assert named.training.run_name == "r"
 
+    @pytest.mark.parametrize(
+        "scheduler",
+        [
+            "linear",
+            "cosine",
+            "cosine_with_restarts",
+            "polynomial",
+            "constant",
+            "constant_with_warmup",
+            "inverse_sqrt",
+            "reduce_lr_on_plateau",
+            "cosine_with_min_lr",
+            "cosine_warmup_with_min_lr",
+            "warmup_stable_decay",
+        ],
+    )
+    def test_every_scheduler_transformers_has_is_accepted(self, scheduler):
+        """`transformers.SchedulerType`, miembro por miembro.
+
+        El esquema rechaza lo que no esté en la lista, así que una ausencia no
+        es una omisión: es un scheduler que el runtime acepta y la validación
+        refusa antes de llegar a él. Una configuración que entrenaba con
+        `cosine_warmup_with_min_lr` -la validación anterior dejaba pasar
+        cualquier nombre- pasó a fallar con ConfigError nada más arrancar.
+        """
+        assert validate_config({"training": {"lr_scheduler_type": scheduler}}).training.lr_scheduler_type == scheduler
+
     def test_to_dict_is_a_plain_dict_the_rest_of_the_code_can_read(self):
         data = validate_config({"model": {"base_model_id": "org/m"}}).to_dict()
 
@@ -61,6 +88,9 @@ class TestRejectedConfigurations:
             ({"training": {"learning_rate": -1}}, "training.learning_rate"),
             ({"training": {"learning_rate": "rápido"}}, "training.learning_rate"),
             ({"training": {"lr_scheduler_type": "cosino"}}, "training.lr_scheduler_type"),
+            # Un nombre que Transformers no tiene tampoco pasa por parecerse a
+            # los que sí: el esquema es la lista, no un prefijo.
+            ({"training": {"lr_scheduler_type": "cosine_warmup"}}, "training.lr_scheduler_type"),
             ({"training": {"num_train_epochs": 0}}, "training.num_train_epochs"),
             ({"training": {"max_steps": -5}}, "training.max_steps"),
             ({"model": {"mixed_precision": "bf116"}}, "model.mixed_precision"),

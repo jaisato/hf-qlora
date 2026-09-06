@@ -1,5 +1,6 @@
 import pytest
 
+from src.chat import InvalidConversation
 from src.data_utils import prepare_dataset_for_sft, split_messages_to_prompt_completion, to_prompt_completion
 from tests.fakes import FakeDataset
 
@@ -60,6 +61,70 @@ def test_completion_is_a_single_assistant_turn():
     assert len(out["completion"]) == 1
     assert out["completion"][0]["content"] == "Dos"
     assert len(out["prompt"]) == 3
+
+
+class TestTheCompletionIsAlwaysOneAssistantTurn:
+    """La regla vive en la conversión, no en quien la llama.
+
+    La rama `prompt`/`completion` acepta una lista de mensajes y la devolvía
+    intacta. `validate_dataset` lo comprobaba y pasarlo es opcional:
+    `prepare_dataset_for_sft()` y `evaluate.load_examples()` llaman a
+    `to_prompt_completion()` directamente, así que entrenar o evaluar sin ese
+    paso enseñaba al modelo a escribir el turno del usuario como parte de su
+    respuesta, o medía la loss contra un objetivo que no lo es.
+    """
+
+    def test_a_user_turn_as_the_target_is_refused(self):
+        row = {
+            "prompt": [{"role": "user", "content": "Hola"}],
+            "completion": [{"role": "user", "content": "Esto no es una respuesta"}],
+        }
+
+        with pytest.raises(InvalidConversation, match="assistant"):
+            to_prompt_completion(row)
+
+    def test_a_system_turn_as_the_target_is_refused(self):
+        row = {
+            "prompt": [{"role": "user", "content": "Hola"}],
+            "completion": [{"role": "system", "content": "Eres un asistente"}],
+        }
+
+        with pytest.raises(InvalidConversation):
+            to_prompt_completion(row)
+
+    def test_two_assistant_turns_as_the_target_are_refused(self):
+        row = {
+            "prompt": [{"role": "user", "content": "Hola"}],
+            "completion": [
+                {"role": "assistant", "content": "Uno"},
+                {"role": "assistant", "content": "Dos"},
+            ],
+        }
+
+        with pytest.raises(InvalidConversation):
+            to_prompt_completion(row)
+
+    def test_the_dataset_mapping_refuses_it_too(self):
+        """Es el camino por el que entra el entrenamiento."""
+        dataset = FakeDataset(
+            [
+                {
+                    "prompt": [{"role": "user", "content": "Hola"}],
+                    "completion": [{"role": "user", "content": "No"}],
+                }
+            ]
+        )
+
+        with pytest.raises(InvalidConversation):
+            prepare_dataset_for_sft(dataset)
+
+    def test_a_well_formed_target_still_passes(self):
+        row = {
+            "prompt": [{"role": "user", "content": "Hola"}],
+            "completion": [{"role": "assistant", "content": "Qué tal"}],
+        }
+
+        assert to_prompt_completion(row)["completion"] == [{"role": "assistant", "content": "Qué tal"}]
 
 
 class TestMixedSchemas:

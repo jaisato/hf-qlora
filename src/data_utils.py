@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .chat import validate_completion_roles
+
 Message = dict[str, Any]
 
 
@@ -111,8 +113,29 @@ def to_prompt_completion(example: dict[str, Any], system_prompt: str | None = No
     - instruction/input/output
     - prompt/completion
     - messages
-    """
 
+    La respuesta objetivo sale de aquí siendo un único turno `assistant`,
+    siempre. Dos de las tres ramas lo construyen así, pero la de
+    `prompt`/`completion` acepta una lista de mensajes y la devolvía tal cual:
+    una fila cuya `completion` traía un turno `user` -o `system`, o dos turnos
+    assistant- pasaba entera. `validate_dataset` lo comprobaba, y pasarlo es
+    opcional: `prepare_dataset_for_sft()` y `evaluate.load_examples()` llaman
+    aquí directamente, así que entrenar o evaluar sin ese paso enseñaba al
+    modelo a escribir el turno del usuario como parte de su respuesta, o medía
+    la loss contra un objetivo que no lo es. La regla vive en la conversión, no
+    en quien la llama.
+
+    Raises:
+        DatasetRowError: la fila no encaja en ningún formato conocido.
+        InvalidConversation: la respuesta objetivo no es un turno assistant.
+    """
+    converted = _convert(example, system_prompt=system_prompt)
+    validate_completion_roles(converted["completion"])
+
+    return converted
+
+
+def _convert(example: dict[str, Any], system_prompt: str | None = None) -> dict[str, Any]:
     if _present(example, "messages"):
         return split_messages_to_prompt_completion(example["messages"], system_prompt=system_prompt)
 
