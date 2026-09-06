@@ -608,7 +608,7 @@ Para actualizar dependencias: edita las cotas en `requirements.txt`, ejecuta `ma
 - **lint**: `ruff check`, `ruff format --check`, `mypy src api`, `hadolint` sobre el Dockerfile y `actionlint` sobre los workflows.
 - **test**: la suite ligera con cobertura mínima del 80 % en Python 3.10, 3.11 y 3.12.
 - **audit**: `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (los avisos aceptados, con su motivo, están en `scripts/audit.sh`).
-- **heavy-cpu**: instala torch CPU y la pila real (trl, transformers, peft, datasets) desde el lock y ejecuta `tests/heavy`, que construye el `SFTConfig` real con los argumentos de `src/train.py`, normaliza `data/*.jsonl` con `datasets` y recorre carga, generación y fusión con un modelo diminuto. Es el único sitio que puede detectar un argumento que trl no acepta.
+- **heavy-cpu**: instala torch CPU y la pila real (trl, transformers, peft, datasets) desde el lock y ejecuta `tests/heavy`, que con un modelo diminuto construye el `SFTConfig` real con los argumentos de `src/train.py`, normaliza `data/*.jsonl` con `datasets` y recorre carga, generación, streaming (`TextIteratorStreamer` y el criterio de parada), evaluación (pérdida con etiquetas enmascaradas), inferencia por lotes (relleno a la izquierda real), fusión y los endpoints de la API. Es el único sitio que puede detectar un argumento que trl no acepta, o que la pila deje de admitir algo de lo que dependen esas rutas.
 
 No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Dockerfile se valida con hadolint.
 
