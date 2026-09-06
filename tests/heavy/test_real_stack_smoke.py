@@ -168,6 +168,27 @@ class TestGeneration:
         text = generate_text(model, tokenizer, prompt="hola mundo", max_new_tokens=3, temperature=0.0)
         assert isinstance(text, str)
 
+    def test_streaming_emits_text_and_honours_the_stop_event(self, tiny_model_dir):
+        """`TextIteratorStreamer` y el criterio de parada, con las clases de verdad.
+
+        El criterio devuelve un `bool` de Python y `StoppingCriteriaList` lo
+        combina con un tensor: si transformers dejara de admitirlo, el aborto
+        por desconexión del cliente dejaría de funcionar y sólo se vería aquí.
+        """
+        import threading
+
+        from src.infer import prepare_prompt, stream_tokens
+
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        prepared = prepare_prompt(model, tokenizer, prompt="hola mundo", max_new_tokens=5)
+
+        chunks = list(stream_tokens(model, tokenizer, prepared, max_new_tokens=5, temperature=0.0))
+        assert all(isinstance(chunk, str) for chunk in chunks)
+
+        stopped = threading.Event()
+        stopped.set()
+        assert list(stream_tokens(model, tokenizer, prepared, max_new_tokens=5, stop=stopped)) == []
+
     def test_context_budget_is_enforced_with_the_real_config(self, tiny_model_dir):
         from src.chat import ContextBudgetExceeded
 
@@ -281,3 +302,11 @@ class TestApi:
 
             too_big = client.post("/generate", json={"prompt": "hola", "max_new_tokens": 4096})
             assert too_big.status_code == 422
+
+            with client.stream(
+                "POST", "/generate/stream", json={"prompt": "hola", "max_new_tokens": 3, "temperature": 0}
+            ) as streamed:
+                assert streamed.status_code == 200
+                assert streamed.headers["content-type"].startswith("text/event-stream")
+                body = "".join(streamed.iter_text())
+            assert body.rstrip().endswith("[DONE]")

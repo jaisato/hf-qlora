@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import queue
 import random
 import sys
 import time
@@ -99,6 +100,9 @@ class FakeModel:
         self.forward_calls: list[dict[str, Any]] = []
         self.eval_calls = 0
         self.saved_to: list[dict[str, Any]] = []
+        # Gancho para los tests de streaming: se llama antes de emitir cada
+        # token, que es donde un test puede simular que el cliente se va.
+        self.before_token: Callable[[int], None] | None = None
 
     def __call__(self, **kwargs: Any) -> Any:
         """Paso hacia delante con `labels`: devuelve una pérdida de la lista, en bucle."""
@@ -117,8 +121,24 @@ class FakeModel:
         pass
 
     def generate(self, **kwargs: Any) -> list[FakeTensor]:
+        """Como `generate` de verdad: publica en el streamer y respeta los criterios de parada."""
         self.generate_calls.append(kwargs)
-        return [FakeTensor([*kwargs["input_ids"], *self.new_tokens])]
+        streamer = kwargs.get("streamer")
+        criteria = kwargs.get("stopping_criteria")
+
+        emitted: list[int] = []
+        for token in self.new_tokens:
+            if criteria is not None and criteria(kwargs.get("input_ids"), None):
+                break
+            if self.before_token is not None:
+                self.before_token(token)
+            emitted.append(token)
+            if streamer is not None:
+                streamer.put(f"{token} ")
+        if streamer is not None:
+            streamer.end()
+
+        return [FakeTensor([*kwargs["input_ids"], *emitted])]
 
     def merge_and_unload(self) -> FakeModel:
         return self
@@ -180,6 +200,45 @@ class FakeTokenizer:
         target.mkdir(parents=True, exist_ok=True)
         (target / "tokenizer_config.json").write_text("{}", encoding="utf-8")
         self.saved_to.append(str(target))
+
+
+class FakeTextIteratorStreamer:
+    """Como `transformers.TextIteratorStreamer`: cola de texto que termina en `end()`.
+
+    El de verdad recibe ids de token y los decodifica; aquí el modelo de mentira
+    publica ya el texto, que es lo único que mira el código que lo consume.
+    """
+
+    _DONE = object()
+
+    def __init__(self, tokenizer: Any = None, **kwargs: Any) -> None:
+        self.tokenizer = tokenizer
+        self.kwargs = kwargs
+        self.queue: queue.Queue[Any] = queue.Queue()
+
+    def put(self, value: Any) -> None:
+        self.queue.put(value)
+
+    def end(self) -> None:
+        self.queue.put(self._DONE)
+
+    def __iter__(self) -> FakeTextIteratorStreamer:
+        return self
+
+    def __next__(self) -> str:
+        item = self.queue.get(timeout=10)
+        if item is self._DONE:
+            raise StopIteration
+        return str(item)
+
+
+class FakeStoppingCriteria:
+    """Base vacía: el código real hereda de ella y define `__call__`."""
+
+
+class FakeStoppingCriteriaList(list):
+    def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> bool:
+        return any(criteria(input_ids, scores, **kwargs) for criteria in self)
 
 
 class FakeDataset:
@@ -345,6 +404,9 @@ class MLStubs:
         module.AutoModelForCausalLM = AutoModelForCausalLM  # type: ignore[attr-defined]
         module.BitsAndBytesConfig = BitsAndBytesConfig  # type: ignore[attr-defined]
         module.set_seed = set_seed  # type: ignore[attr-defined]
+        module.TextIteratorStreamer = FakeTextIteratorStreamer  # type: ignore[attr-defined]
+        module.StoppingCriteria = FakeStoppingCriteria  # type: ignore[attr-defined]
+        module.StoppingCriteriaList = FakeStoppingCriteriaList  # type: ignore[attr-defined]
         return module
 
     def _build_peft(self) -> types.ModuleType:

@@ -15,7 +15,7 @@ Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU N
 - Dataset local JSONL de ejemplo.
 - Entrenamiento con W&B offline por defecto.
 - Publicación opcional a Hugging Face Hub usando `HF_TOKEN`.
-- API local FastAPI para inferencia, con carga del modelo en segundo plano y `/health` real.
+- API local FastAPI para inferencia, con carga del modelo en segundo plano, `/health` real y respuesta en streaming (SSE).
 - Script CLI para chat/inferencia.
 - Script para mergear el adaptador LoRA.
 - Dependencias fijadas (`requirements.lock`), `ruff`, `mypy`, `pytest` con cobertura y CI en GitHub Actions.
@@ -198,6 +198,44 @@ cuántos se piden de respuesta y cuántos admite el modelo.
 Si la GPU se queda sin memoria durante una petición, la API libera la caché de
 CUDA y responde **503** con `Retry-After`: es transitorio, no un fallo del
 servidor.
+
+### Respuesta en streaming (SSE)
+
+`POST /generate/stream` acepta exactamente el mismo cuerpo que `/generate` y
+devuelve el texto según se genera, en formato Server-Sent Events:
+
+```bash
+curl -N -X POST http://localhost:8000/generate/stream \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Explica QLoRA en 5 líneas.","max_new_tokens":180}'
+```
+
+```text
+data: {"base_model_id":"Qwen/Qwen2.5-1.5B-Instruct","adapter":"outputs/...","trimmed_messages":0,"prompt_tokens":42}
+
+data: {"delta":"QLoRA"}
+
+data: {"delta":" combina"}
+
+data: [DONE]
+```
+
+El primer evento son los metadatos que en `/generate` van en la respuesta
+(`trimmed_messages`, `prompt_tokens`); los siguientes traen cada trozo de texto
+en `delta`, y el flujo termina siempre con `data: [DONE]`.
+
+Comparte con `/generate` el turno de generación (se genera de una en una), los
+límites de tamaño, el recorte del historial y el trato del OOM. Las diferencias:
+
+- El recorte y la comprobación del contexto se hacen **antes** de abrir el
+  flujo, así que un prompt que no cabe sigue siendo un **422** de verdad y un
+  servidor ocupado sigue siendo un **503**, no un error escondido dentro de un
+  200.
+- Un OOM **a mitad** del flujo ya no puede cambiar el código de respuesta: llega
+  como un evento `{"error": ..., "code": 503}` seguido de `[DONE]`.
+- Si el cliente cierra la conexión, la generación se aborta en el token
+  siguiente y el turno queda libre; sin eso la GPU seguiría trabajando para
+  nadie hasta `max_new_tokens` con la cola parada detrás.
 
 Health check — el modelo se carga en segundo plano, así que el servidor acepta
 conexiones en seguida y `/health` devuelve **503** (con `loading: true` y
@@ -488,7 +526,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 ```text
 .
 ├── api/
-│   ├── app.py                 FastAPI: /health y /generate
+│   ├── app.py                 FastAPI: /health, /generate y /generate/stream
 │   └── schemas.py             Modelos de petición/respuesta y lectura del entorno
 ├── configs/
 │   ├── qwen05b_smoke.yaml

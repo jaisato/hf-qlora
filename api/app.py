@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import torch
 from fastapi import FastAPI, HTTPException, Response, status
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 from api.schemas import (
     GENERATION_QUEUE_TIMEOUT_S,
@@ -27,7 +30,7 @@ from src.chat import (
     trim_history_to_budget,
     validate_conversation_roles,
 )
-from src.infer import generate_text
+from src.infer import PreparedPrompt, generate_text, prepare_prompt, stream_tokens
 from src.model_loader import load_model_for_inference
 from src.oom import free_cuda_cache, oom_exception_types
 
@@ -177,6 +180,34 @@ def _split_system(messages: list[ChatMessage] | None) -> tuple[str | None, list[
     return (system_parts[-1] if system_parts else None), history
 
 
+def _trim_conversation(
+    model: Any,
+    tokenizer: Any,
+    conversation: list[Message],
+    system_prompt: str | None,
+    max_new_tokens: int,
+) -> tuple[list[Message], int]:
+    """Recorta el historial como hace el CLI; devuelve `(conversación, descartados)`.
+
+    El recorte quita los turnos más antiguos hasta que la conversación más
+    `max_new_tokens` caben en la ventana del modelo; el último mensaje (el
+    `user` al que hay que responder) no se descarta nunca, así que si ni él solo
+    cabe, la comprobación posterior lanza `ContextBudgetExceeded` y la petición
+    acaba en 422.
+    """
+    limit = resolve_context_limit(model, tokenizer)
+    trimmed = trim_history_to_budget(
+        conversation,
+        lambda messages: count_prompt_tokens(tokenizer, messages, system_prompt),
+        limit,
+        max_new_tokens,
+    )
+    dropped = len(conversation) - len(trimmed)
+    if dropped:
+        log.info("Historial recortado: %d mensajes descartados para caber en %s tokens", dropped, limit)
+    return trimmed, dropped
+
+
 def _generate_within_budget(
     model: Any,
     tokenizer: Any,
@@ -184,24 +215,8 @@ def _generate_within_budget(
     system_prompt: str | None,
     req: GenerateRequest,
 ) -> tuple[str, int]:
-    """Recorta el historial como hace el CLI y genera.
-
-    Devuelve `(texto, mensajes_descartados)`. El recorte quita los turnos más
-    antiguos hasta que la conversación más `max_new_tokens` caben en la ventana
-    del modelo; el último mensaje (el `user` al que hay que responder) no se
-    descarta nunca, así que si ni él solo cabe `generate_text` lanza
-    `ContextBudgetExceeded` y la petición acaba en 422.
-    """
-    limit = resolve_context_limit(model, tokenizer)
-    trimmed = trim_history_to_budget(
-        conversation,
-        lambda messages: count_prompt_tokens(tokenizer, messages, system_prompt),
-        limit,
-        req.max_new_tokens,
-    )
-    dropped = len(conversation) - len(trimmed)
-    if dropped:
-        log.info("Historial recortado: %d mensajes descartados para caber en %s tokens", dropped, limit)
+    """Recorta el historial y genera. Devuelve `(texto, mensajes_descartados)`."""
+    trimmed, dropped = _trim_conversation(model, tokenizer, conversation, system_prompt, req.max_new_tokens)
 
     text = generate_text(
         model,
@@ -216,20 +231,26 @@ def _generate_within_budget(
     return text, dropped
 
 
-@app.post("/generate", response_model=GenerateResponse)
-async def generate(req: GenerateRequest) -> GenerateResponse:
-    if generation_slot is None or not _model_loaded():
-        if state.get("loading"):
-            detail = "El modelo se está cargando; inténtalo en unos segundos."
-        elif state.get("load_error"):
-            detail = "El modelo no se pudo cargar; consulta /health."
-        else:
-            detail = "Modelo no cargado."
-        raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": RETRY_AFTER_LOADING_S})
+def _require_model() -> None:
+    """503 mientras el modelo no esté cargado, con el motivo concreto."""
+    if generation_slot is not None and _model_loaded():
+        return
+    if state.get("loading"):
+        detail = "El modelo se está cargando; inténtalo en unos segundos."
+    elif state.get("load_error"):
+        detail = "El modelo no se pudo cargar; consulta /health."
+    else:
+        detail = "Modelo no cargado."
+    raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": RETRY_AFTER_LOADING_S})
 
-    # Toda la conversación, no sólo el último turno, y el `prompt` -si viene-
-    # como turno final del usuario. Enviar los turnos anteriores en `messages`
-    # y la pregunta nueva en `prompt` es válido.
+
+def _conversation_from(req: GenerateRequest) -> tuple[str | None, list[Message]]:
+    """La conversación que se va a enviar al modelo, ya validada.
+
+    Toda la conversación, no sólo el último turno, y el `prompt` -si viene-
+    como turno final del usuario. Enviar los turnos anteriores en `messages`
+    y la pregunta nueva en `prompt` es válido.
+    """
     system_prompt, conversation = _split_system(req.messages)
     if req.prompt:
         conversation.append({"role": "user", "content": req.prompt})
@@ -245,8 +266,17 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
     except InvalidConversation as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # El cronómetro empieza aquí, cuando la petición entra, y la espera ocurre
-    # en el bucle de eventos sin ocupar un hilo del pool.
+    return system_prompt, conversation
+
+
+async def _take_generation_slot() -> None:
+    """Espera turno de generación; 503 si se agota el tiempo.
+
+    El cronómetro empieza aquí, cuando la petición entra, y la espera ocurre en
+    el bucle de eventos sin ocupar un hilo del pool.
+    """
+    # `_require_model()` ya ha respondido 503 si el semáforo no existe.
+    assert generation_slot is not None
     try:
         await asyncio.wait_for(generation_slot.acquire(), timeout=GENERATION_QUEUE_TIMEOUT_S)
     except (asyncio.TimeoutError, TimeoutError):
@@ -255,6 +285,18 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
             detail="El modelo está ocupado; inténtalo de nuevo.",
             headers={"Retry-After": RETRY_AFTER_BUSY_S},
         ) from None
+
+
+def _release_generation_slot() -> None:
+    if generation_slot is not None:
+        generation_slot.release()
+
+
+@app.post("/generate", response_model=GenerateResponse)
+async def generate(req: GenerateRequest) -> GenerateResponse:
+    _require_model()
+    system_prompt, conversation = _conversation_from(req)
+    await _take_generation_slot()
 
     try:
         # Ya tiene turno: ahora sí se ocupa un hilo, y sólo uno.
@@ -290,11 +332,147 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
         # En un `try/finally`: si `generate_text` lanza, el turno debe liberarse
         # igualmente o el proceso queda inservible y todas las peticiones
         # siguientes agotan la espera.
-        generation_slot.release()
+        _release_generation_slot()
 
     return GenerateResponse(
         text=text,
         base_model_id=str(state.get("base_model_id")),
         adapter=str(state.get("adapter")) if state.get("adapter") else None,
         trimmed_messages=dropped,
+    )
+
+
+def sse_event(payload: dict[str, Any]) -> str:
+    """Un evento SSE con el JSON en el campo `data`."""
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+SSE_DONE = "data: [DONE]\n\n"
+
+# Sin buffer intermedio: nginx guarda la respuesta entera antes de reenviarla si
+# no se le dice lo contrario, y entonces el streaming no se nota por ningún lado.
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+
+
+def _trim_and_prepare(
+    model: Any,
+    tokenizer: Any,
+    conversation: list[Message],
+    system_prompt: str | None,
+    req: GenerateRequest,
+) -> tuple[PreparedPrompt, int]:
+    """Recorta el historial y deja el prompt listo (o lanza `ContextBudgetExceeded`)."""
+    trimmed, dropped = _trim_conversation(model, tokenizer, conversation, system_prompt, req.max_new_tokens)
+    prepared = prepare_prompt(
+        model,
+        tokenizer,
+        system_prompt=system_prompt,
+        history=trimmed,
+        max_new_tokens=req.max_new_tokens,
+    )
+    return prepared, dropped
+
+
+async def _aiter(iterator: Iterator[str]) -> AsyncIterator[str]:
+    """Consume un iterador bloqueante desde el bucle de eventos, trozo a trozo.
+
+    Cada `next()` va al pool de hilos: el hilo sólo se ocupa mientras hay un
+    token esperando, y la cancelación (cliente que se va) llega en el `await`.
+    """
+    sentinel = object()
+
+    def _next() -> Any:
+        # StopIteration no puede cruzar la frontera del hilo, así que se traduce.
+        try:
+            return next(iterator)
+        except StopIteration:
+            return sentinel
+
+    while True:
+        chunk = await run_in_threadpool(_next)
+        if chunk is sentinel:
+            return
+        yield chunk
+
+
+async def _stream_generation(
+    prepared: PreparedPrompt,
+    dropped: int,
+    req: GenerateRequest,
+) -> AsyncIterator[str]:
+    """Cuerpo SSE: metadatos, un evento por trozo de texto y `[DONE]`."""
+    stop = threading.Event()
+    try:
+        yield sse_event(
+            {
+                "base_model_id": str(state.get("base_model_id")),
+                "adapter": str(state.get("adapter")) if state.get("adapter") else None,
+                "trimmed_messages": dropped,
+                "prompt_tokens": prepared.prompt_tokens,
+            }
+        )
+        tokens = stream_tokens(
+            state["model"],
+            state["tokenizer"],
+            prepared,
+            max_new_tokens=req.max_new_tokens,
+            temperature=req.temperature,
+            top_p=req.top_p,
+            repetition_penalty=req.repetition_penalty,
+            stop=stop,
+        )
+        async for delta in _aiter(tokens):
+            yield sse_event({"delta": delta})
+        yield SSE_DONE
+    except OOM_ERRORS as exc:
+        # A mitad de flujo ya no se puede cambiar el código de respuesta (los
+        # 200 y las cabeceras salieron con el primer evento), así que el error
+        # viaja como un evento más y el cliente decide.
+        free_cuda_cache()
+        log.warning("Sin memoria durante el streaming (%s); caché de CUDA liberada.", type(exc).__name__)
+        yield sse_event({"error": "Sin memoria en el dispositivo para esta petición.", "code": 503})
+        yield SSE_DONE
+    finally:
+        # Se llega aquí también cuando el cliente cierra la conexión: starlette
+        # cancela la tarea que consume este generador. Marcar `stop` aborta la
+        # generación en el token siguiente en vez de dejar la GPU trabajando
+        # para nadie con el turno tomado.
+        stop.set()
+        _release_generation_slot()
+
+
+@app.post("/generate/stream")
+async def generate_stream(req: GenerateRequest) -> StreamingResponse:
+    """Igual que `/generate`, pero devolviendo el texto según se genera (SSE).
+
+    Mismo turno de generación, mismos límites y mismo trato del OOM. Lo que
+    cambia es cuándo se decide el código de respuesta: el recorte y la
+    comprobación del contexto se hacen **antes** de abrir el flujo, para que un
+    prompt que no cabe siga siendo un 422 de verdad y no un evento de error
+    dentro de un 200.
+    """
+    _require_model()
+    system_prompt, conversation = _conversation_from(req)
+    await _take_generation_slot()
+
+    try:
+        prepared, dropped = await run_in_threadpool(
+            _trim_and_prepare,
+            state["model"],
+            state["tokenizer"],
+            conversation,
+            system_prompt,
+            req,
+        )
+    except ContextBudgetExceeded as exc:
+        _release_generation_slot()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BaseException:
+        _release_generation_slot()
+        raise
+
+    return StreamingResponse(
+        _stream_generation(prepared, dropped, req),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )

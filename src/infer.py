@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 from rich.console import Console
+from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
 from src.chat import (
     ContextBudgetExceeded,
@@ -23,17 +26,32 @@ from src.model_loader import load_model_for_inference
 console = Console()
 
 
-def generate_text(
+@dataclass
+class PreparedPrompt:
+    """La conversación ya tokenizada y en el dispositivo, lista para `generate`."""
+
+    inputs: dict[str, Any]
+    prompt_tokens: int
+
+
+def prepare_prompt(
     model: Any,
     tokenizer: Any,
+    *,
     prompt: str | None = None,
     system_prompt: str | None = None,
-    max_new_tokens: int = 256,
-    temperature: float = 0.7,
-    top_p: float = 0.9,
-    repetition_penalty: float = 1.05,
     history: list[Message] | None = None,
-) -> str:
+    max_new_tokens: int = 256,
+) -> PreparedPrompt:
+    """Renderiza la conversación, comprueba el presupuesto y la copia al dispositivo.
+
+    Está separado de la generación porque el streaming necesita hacer justo esto
+    -y poder fallar con un 422- **antes** de empezar a emitir: una vez abierto el
+    flujo SSE ya no se puede cambiar el código de respuesta.
+
+    Raises:
+        ContextBudgetExceeded: si la conversación más `max_new_tokens` no cabe.
+    """
     messages = build_chat_messages(
         prompt=prompt,
         system_prompt=system_prompt,
@@ -60,22 +78,141 @@ def generate_text(
         raise ContextBudgetExceeded(prompt_tokens, max_new_tokens, limit)
 
     device = next(model.parameters()).device
-    inputs = {k: v.to(device) for k, v in inputs.items()}
+    return PreparedPrompt({k: v.to(device) for k, v in inputs.items()}, prompt_tokens)
 
+
+def sampling_kwargs(
+    tokenizer: Any,
+    *,
+    max_new_tokens: int,
+    temperature: float,
+    top_p: float,
+    repetition_penalty: float,
+) -> dict[str, Any]:
+    """Argumentos de muestreo comunes a la generación normal y a la de streaming."""
     do_sample = temperature is not None and temperature > 0
+    return {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": do_sample,
+        "temperature": temperature if do_sample else None,
+        "top_p": top_p if do_sample else None,
+        "repetition_penalty": repetition_penalty,
+        "pad_token_id": tokenizer.eos_token_id,
+    }
+
+
+def generate_text(
+    model: Any,
+    tokenizer: Any,
+    prompt: str | None = None,
+    system_prompt: str | None = None,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+    history: list[Message] | None = None,
+) -> str:
+    prepared = prepare_prompt(
+        model,
+        tokenizer,
+        prompt=prompt,
+        system_prompt=system_prompt,
+        history=history,
+        max_new_tokens=max_new_tokens,
+    )
+
     with torch.inference_mode():
         output = model.generate(
-            **inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=do_sample,
-            temperature=temperature if do_sample else None,
-            top_p=top_p if do_sample else None,
-            repetition_penalty=repetition_penalty,
-            pad_token_id=tokenizer.eos_token_id,
+            **prepared.inputs,
+            **sampling_kwargs(
+                tokenizer,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            ),
         )
 
-    new_tokens = output[0][inputs["input_ids"].shape[-1] :]
+    new_tokens = output[0][prepared.inputs["input_ids"].shape[-1] :]
     return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
+
+
+class StopWhenSet(StoppingCriteria):
+    """Corta la generación en cuanto se marca el evento.
+
+    Es lo que permite abandonar una generación en curso cuando el cliente de
+    `/generate/stream` cierra la conexión: sin esto el modelo sigue ocupando la
+    GPU hasta `max_new_tokens` para nadie, con el turno de generación tomado y
+    las peticiones siguientes esperando.
+    """
+
+    def __init__(self, event: threading.Event) -> None:
+        self.event = event
+
+    def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> bool:
+        return self.event.is_set()
+
+
+def stream_tokens(
+    model: Any,
+    tokenizer: Any,
+    prepared: PreparedPrompt,
+    *,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+    stop: threading.Event | None = None,
+) -> Iterator[str]:
+    """Genera emitiendo el texto a trozos, según sale.
+
+    `model.generate` es bloqueante y no devuelve nada hasta terminar, así que
+    corre en un hilo y publica en un `TextIteratorStreamer`; este generador va
+    leyendo de ahí. Si quien consume abandona el iterador (el cliente cerró la
+    conexión), se marca `stop` y el hilo termina en el siguiente token.
+
+    Una excepción dentro del hilo -típicamente un OOM- se vuelve a lanzar aquí,
+    en el hilo que consume, para que la trate quien llamó y no se pierda en un
+    hilo suelto.
+    """
+    stop = stop or threading.Event()
+    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+    failures: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            with torch.inference_mode():
+                model.generate(
+                    **prepared.inputs,
+                    **sampling_kwargs(
+                        tokenizer,
+                        max_new_tokens=max_new_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        repetition_penalty=repetition_penalty,
+                    ),
+                    streamer=streamer,
+                    stopping_criteria=StoppingCriteriaList([StopWhenSet(stop)]),
+                )
+        except BaseException as exc:  # se relanza en el hilo que consume
+            failures.append(exc)
+        finally:
+            # `generate` cierra el streamer al terminar bien; si ha lanzado, no,
+            # y el iterador se quedaría esperando un final que no llega.
+            streamer.end()
+
+    worker = threading.Thread(target=_run, name="stream-generate", daemon=True)
+    worker.start()
+    try:
+        for text in streamer:
+            if text:
+                yield text
+    finally:
+        stop.set()
+        worker.join(timeout=30)
+
+    if failures:
+        raise failures[0]
 
 
 def interactive_loop(
