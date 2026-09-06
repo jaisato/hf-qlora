@@ -26,7 +26,7 @@ from typing import Any
 import torch
 from rich.console import Console
 
-from src.chat import ContextBudgetExceeded, Message
+from src.chat import ContextBudgetExceeded, Message, encode_rendered
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import DatasetRowError, to_prompt_completion
@@ -133,7 +133,7 @@ def load_examples(path: Path, system_prompt: str | None = None) -> tuple[list[Ex
 
 def _render(tokenizer: Any, messages: list[Message], add_generation_prompt: bool) -> list[int]:
     text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_generation_prompt)
-    return list(tokenizer(text)["input_ids"])
+    return list(encode_rendered(tokenizer, text)["input_ids"])
 
 
 def encode_example(tokenizer: Any, example: Example) -> tuple[list[int], int]:

@@ -496,6 +496,38 @@ class TestCommand:
         assert code == 2
         assert "No existe el fichero de entrada" in capsys.readouterr().err
 
+    def test_an_output_that_is_the_input_exits_two(self, batch_infer, tmp_path, capsys):
+        """La salida se abre en modo añadir y se relee para saber qué está hecho.
+
+        Apuntada al fichero de entrada, `already_done()` lee las peticiones como
+        si fueran resultados -no llevan `error`, luego cuentan como terminadas- y
+        salta todas las que traen id, mientras las respuestas de las demás se
+        añaden al final del fichero de origen: se pierden peticiones y se
+        corrompe la entrada.
+        """
+        config = write_config(tmp_path)
+        path = tmp_path / "in.jsonl"
+        write_jsonl(path, REQUESTS)
+        before = path.read_text(encoding="utf-8")
+
+        code = batch_infer.main(["--config", str(config), "--input", str(path), "--output", str(path)])
+
+        assert code == 2
+        assert "--output" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == before
+
+    def test_an_output_that_is_the_input_by_another_name_exits_two(self, batch_infer, tmp_path):
+        """La misma ruta escrita de otra manera es el mismo fichero."""
+        config = write_config(tmp_path)
+        path = tmp_path / "in.jsonl"
+        write_jsonl(path, REQUESTS)
+        detour = tmp_path / "sub" / ".." / "in.jsonl"
+        (tmp_path / "sub").mkdir()
+
+        code = batch_infer.main(["--config", str(config), "--input", str(path), "--output", str(detour)])
+
+        assert code == 2
+
     def test_invalid_config_exits_two(self, batch_infer, tmp_path, capsys):
         path = tmp_path / "bad.yaml"
         path.write_text(yaml.safe_dump({"training": {"max_lenght": 1}}), encoding="utf-8")

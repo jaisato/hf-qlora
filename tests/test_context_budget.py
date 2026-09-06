@@ -10,9 +10,12 @@ modelo ni GPU.
 from src.chat import (
     ContextBudgetExceeded,
     advance_conversation,
+    count_prompt_tokens,
+    encode_rendered,
     resolve_context_limit,
     trim_history_to_budget,
 )
+from tests.fakes import FakeTokenizer as SharedFakeTokenizer
 
 
 class FakeConfig:
@@ -300,3 +303,43 @@ class TestAdvanceConversation:
         advance_conversation(history, "otra", trim=self._trim_to(1000), generate=lambda msgs: "ok")
 
         assert history == original
+
+
+class TestEncodeRendered:
+    """Lo que ya salió de la plantilla no vuelve a llevar tokens especiales.
+
+    Las plantillas de las familias Llama, Mistral y Qwen escriben el BOS -y el
+    resto de tokens de control- en el propio texto. Tokenizarlo con los ajustes
+    por defecto lo pone una segunda vez: el modelo recibe un prefijo duplicado,
+    que degrada lo que genera, y el recuento deja de cuadrar con el que hace la
+    propia plantilla al tokenizar de una vez.
+    """
+
+    def test_the_rendered_text_is_not_given_a_second_bos(self):
+        tokenizer = SharedFakeTokenizer()
+
+        rendered = encode_rendered(tokenizer, "hola")["input_ids"]
+
+        assert rendered == [0, 1, 2, 3]
+        assert tokenizer("hola")["input_ids"] == [tokenizer.bos_token_id, 0, 1, 2, 3]
+
+    def test_it_is_what_the_template_would_have_produced_tokenising_in_one_go(self):
+        tokenizer = SharedFakeTokenizer()
+        messages = [{"role": "user", "content": "hola"}]
+
+        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+        assert len(encode_rendered(tokenizer, text)["input_ids"]) == len(text)
+
+    def test_extra_arguments_travel_through(self):
+        tokenizer = SharedFakeTokenizer()
+
+        encoded = encode_rendered(tokenizer, ["hola", "adiós"], padding=True)
+
+        assert len(encoded["input_ids"]) == 2
+
+    def test_the_budget_counts_what_generation_will_actually_send(self):
+        tokenizer = SharedFakeTokenizer()
+        history = [{"role": "user", "content": "hola"}]
+
+        assert count_prompt_tokens(tokenizer, history) == 4

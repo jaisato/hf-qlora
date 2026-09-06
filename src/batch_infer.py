@@ -32,6 +32,7 @@ from src.chat import (
     InvalidConversation,
     Message,
     count_prompt_tokens,
+    encode_rendered,
     resolve_context_limit,
     validate_conversation_roles,
 )
@@ -279,7 +280,7 @@ def generate_batch(
         )
         for request in requests
     ]
-    encoded = tokenizer(texts, return_tensors="pt", padding=True)
+    encoded = encode_rendered(tokenizer, texts, return_tensors="pt", padding=True)
     # Con relleno a la izquierda todas las filas acaban en su último token real
     # y el prompt ocupa exactamente las mismas posiciones en todas, así que los
     # tokens nuevos empiezan en el mismo índice para el lote entero.
@@ -411,6 +412,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     output_path = Path(args.output)
 
+    # La salida se abre en modo añadir y se relee para saber qué está hecho, así
+    # que apuntarla al mismo fichero que la entrada lo destruye por los dos
+    # extremos: `already_done()` lee las propias peticiones como si fueran
+    # resultados -no llevan `error`, luego cuentan como terminadas- y salta
+    # todas las que traen id, mientras las respuestas de las demás se van
+    # añadiendo al final del fichero de origen.
+    if _same_file(input_path, output_path):
+        print(
+            "--output no puede ser el mismo fichero que --input: se leería como resultados y se sobrescribiría.",
+            file=sys.stderr,
+        )
+        return 2
+
     requests, failures, sources = read_requests(input_path)
     done_ids = already_done(output_path, sources)
     skipped = [request for request in requests if request.id in done_ids]
@@ -457,6 +471,20 @@ def main(argv: list[str] | None = None) -> int:
     if not args.quiet:
         _report(f"Listo: {generated} generadas, {failed + len(failures)} con error, en {output_path}")
     return 1 if failed or failures else 0
+
+
+def _same_file(left: Path, right: Path) -> bool:
+    """Si las dos rutas nombran el mismo fichero.
+
+    `Path.samefile` es la respuesta buena -sigue enlaces y da igual cómo esté
+    escrita la ruta- pero exige que las dos existan, y la salida normalmente no
+    existe todavía. Cuando no está, la comparación cae en las rutas resueltas,
+    que ya cubre `./data/../data/in.jsonl`.
+    """
+    try:
+        return left.samefile(right)
+    except OSError:
+        return left.resolve() == right.resolve()
 
 
 def _write_failures(output: Path, failures: list[dict[str, Any]], done_ids: set[str]) -> None:

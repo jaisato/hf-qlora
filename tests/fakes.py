@@ -203,6 +203,8 @@ class FakeTokenizer:
         self.pad_token_id = -1
         self.eos_token = "<eos>"
         self.eos_token_id = 0
+        self.bos_token = "<bos>"
+        self.bos_token_id = 1
         self.padding_side = "right"
         self.saved_to: list[str] = []
         self.template_calls: list[list[dict[str, Any]]] = []
@@ -220,16 +222,27 @@ class FakeTokenizer:
         text: str | list[str],
         return_tensors: str | None = None,
         padding: bool = False,
+        add_special_tokens: bool = True,
         **kwargs: Any,
     ) -> dict[str, Any]:
         if isinstance(text, (list, tuple)):
-            return self._encode_batch(list(text), padding=padding)
-        ids = list(range(len(text)))
+            return self._encode_batch(list(text), padding=padding, add_special_tokens=add_special_tokens)
+        ids = self._encode(text, add_special_tokens)
         return {"input_ids": FakeTensor(ids) if return_tensors else ids}
 
-    def _encode_batch(self, texts: list[str], padding: bool) -> dict[str, Any]:
+    def _encode(self, text: str, add_special_tokens: bool) -> list[int]:
+        """Un token por carácter, con el BOS delante si se piden los especiales.
+
+        Como las plantillas de Llama, Mistral y Qwen: el BOS lo escribe la
+        plantilla en el propio texto, así que tokenizar lo ya renderizado sin
+        `add_special_tokens=False` lo pone una segunda vez.
+        """
+        ids = list(range(len(text)))
+        return [self.bos_token_id, *ids] if add_special_tokens else ids
+
+    def _encode_batch(self, texts: list[str], padding: bool, add_special_tokens: bool = True) -> dict[str, Any]:
         """Rellena por el lado que diga `padding_side`, como el tokenizador real."""
-        rows = [list(range(len(item))) for item in texts]
+        rows = [self._encode(item, add_special_tokens) for item in texts]
         width = max((len(row) for row in rows), default=0) if padding else 0
         padded, mask = [], []
         for row in rows:

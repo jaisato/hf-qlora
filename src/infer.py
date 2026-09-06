@@ -18,6 +18,7 @@ from src.chat import (
     advance_conversation,
     build_chat_messages,
     count_prompt_tokens,
+    encode_rendered,
     resolve_context_limit,
     trim_history_to_budget,
 )
@@ -64,7 +65,7 @@ def prepare_prompt(
         tokenize=False,
         add_generation_prompt=True,
     )
-    inputs = tokenizer(prompt_text, return_tensors="pt")
+    inputs = encode_rendered(tokenizer, prompt_text, return_tensors="pt")
 
     # Comprobación real del presupuesto, antes de copiar nada al dispositivo.
     # El tope de caracteres de la API es una aproximación -un carácter no es un

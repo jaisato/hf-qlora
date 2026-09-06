@@ -140,6 +140,24 @@ def resolve_context_limit(model: Any, tokenizer: Any) -> int | None:
     return min(plausible) if plausible else None
 
 
+def encode_rendered(tokenizer: Any, text: Any, **kwargs: Any) -> Any:
+    """Tokeniza texto que ya salió de `apply_chat_template`.
+
+    `add_special_tokens=False` no es un detalle: la plantilla de las familias
+    Llama, Mistral y Qwen escribe el BOS -y el resto de tokens de control- en el
+    propio texto, así que tokenizarlo con los ajustes por defecto lo añade una
+    segunda vez. El modelo recibe un prefijo duplicado, que degrada lo que
+    genera, y el recuento de tokens deja de cuadrar con el que hace la propia
+    plantilla.
+
+    Es exactamente lo que hace `apply_chat_template(tokenize=True)` por dentro,
+    de modo que renderizar y tokenizar en dos pasos -que es lo que hace falta
+    aquí, porque el texto se mide antes de copiarlo al dispositivo- da el mismo
+    resultado que hacerlo de una vez.
+    """
+    return tokenizer(text, add_special_tokens=False, **kwargs)
+
+
 def count_prompt_tokens(tokenizer: Any, history: list[Message], system_prompt: str | None = None) -> int:
     """Tokens que ocupa el historial ya renderizado con la plantilla de chat.
 
@@ -152,7 +170,7 @@ def count_prompt_tokens(tokenizer: Any, history: list[Message], system_prompt: s
         tokenize=False,
         add_generation_prompt=True,
     )
-    return len(tokenizer(text)["input_ids"])
+    return len(encode_rendered(tokenizer, text)["input_ids"])
 
 
 def advance_conversation(

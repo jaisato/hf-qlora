@@ -37,7 +37,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.chat import InvalidConversation, validate_completion_roles, validate_conversation_roles
+from src.chat import (
+    InvalidConversation,
+    encode_rendered,
+    validate_completion_roles,
+    validate_conversation_roles,
+)
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import (
@@ -215,7 +220,7 @@ class _Counter:
         if self.tokenizer is None:
             return sum(len(text) for text in _texts(prompt) + _texts(completion))
         text = self.tokenizer.apply_chat_template([*prompt, *completion], tokenize=False)
-        return len(self.tokenizer(text)["input_ids"])
+        return len(encode_rendered(self.tokenizer, text)["input_ids"])
 
 
 def load_tokenizer_or_none(base_model_id: str | None, trust_remote_code: bool = False) -> tuple[Any, str | None]:
