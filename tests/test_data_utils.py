@@ -1,7 +1,12 @@
 import pytest
 
 from src.chat import InvalidConversation
-from src.data_utils import prepare_dataset_for_sft, split_messages_to_prompt_completion, to_prompt_completion
+from src.data_utils import (
+    EmptyField,
+    prepare_dataset_for_sft,
+    split_messages_to_prompt_completion,
+    to_prompt_completion,
+)
 from tests.fakes import FakeDataset
 
 
@@ -125,6 +130,156 @@ class TestTheCompletionIsAlwaysOneAssistantTurn:
         }
 
         assert to_prompt_completion(row)["completion"] == [{"role": "assistant", "content": "Qué tal"}]
+
+
+class TestThePromptHasTheShapeTheTemplatesExpect:
+    """La misma regla que exige `/generate`, y por la misma razón.
+
+    Sólo se comprobaba que hubiera *algún* turno `user`. Pegado a la completion,
+    un prompt que no alterna produce una conversación que las plantillas
+    estrictas (Llama 2, Mistral) rechazan -el entrenamiento falla al aplicarlas-
+    y que las permisivas (Qwen) convierten en un texto sin sentido contra el que
+    se mide la loss.
+    """
+
+    def test_two_user_turns_in_a_row_are_refused(self):
+        row = {
+            "prompt": [
+                {"role": "user", "content": "Hola"},
+                {"role": "user", "content": "¿Sigues ahí?"},
+            ],
+            "completion": [{"role": "assistant", "content": "Sí"}],
+        }
+
+        with pytest.raises(InvalidConversation, match="alternar"):
+            to_prompt_completion(row)
+
+    def test_a_prompt_ending_in_assistant_is_refused(self):
+        """Pegada a la completion son dos turnos assistant seguidos."""
+        row = {
+            "prompt": [
+                {"role": "user", "content": "Hola"},
+                {"role": "assistant", "content": "Dime"},
+            ],
+            "completion": [{"role": "assistant", "content": "Ya voy"}],
+        }
+
+        with pytest.raises(InvalidConversation, match="terminar con un mensaje user"):
+            to_prompt_completion(row)
+
+    def test_a_system_turn_in_the_middle_is_refused(self):
+        row = {
+            "prompt": [
+                {"role": "user", "content": "Hola"},
+                {"role": "system", "content": "Eres un asistente"},
+            ],
+            "completion": [{"role": "assistant", "content": "Sí"}],
+        }
+
+        with pytest.raises(InvalidConversation, match="system"):
+            to_prompt_completion(row)
+
+    def test_a_messages_row_that_does_not_alternate_is_refused(self):
+        """La rama `messages` corta por el último assistant y no miraba el resto."""
+        row = {
+            "messages": [
+                {"role": "user", "content": "Hola"},
+                {"role": "user", "content": "¿Hola?"},
+                {"role": "assistant", "content": "Aquí estoy"},
+            ]
+        }
+
+        with pytest.raises(InvalidConversation, match="alternar"):
+            to_prompt_completion(row)
+
+    def test_a_well_formed_multi_turn_prompt_still_passes(self):
+        row = {
+            "messages": [
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "Uno"},
+                {"role": "assistant", "content": "Dos"},
+                {"role": "user", "content": "Tres"},
+                {"role": "assistant", "content": "Cuatro"},
+            ]
+        }
+
+        out = to_prompt_completion(row)
+
+        assert [m["role"] for m in out["prompt"]] == ["system", "user", "assistant", "user"]
+        assert out["completion"] == [{"role": "assistant", "content": "Cuatro"}]
+
+    def test_the_dataset_mapping_refuses_it_too(self):
+        dataset = FakeDataset(
+            [
+                {
+                    "prompt": [
+                        {"role": "user", "content": "Hola"},
+                        {"role": "user", "content": "¿Hola?"},
+                    ],
+                    "completion": [{"role": "assistant", "content": "Sí"}],
+                }
+            ]
+        )
+
+        with pytest.raises(InvalidConversation):
+            prepare_dataset_for_sft(dataset)
+
+
+class TestNoTurnIsEmpty:
+    """La rama de texto plano rechazaba el campo vacío; la de lista, no.
+
+    Un turno sin `content` entrena contra el vacío -o pregunta nada- sin que la
+    loss lo señale: es una fila menos, no un error visible.
+    """
+
+    @pytest.mark.parametrize("content", ["", "   ", None])
+    def test_an_empty_turn_in_the_prompt_is_refused(self, content):
+        row = {
+            "prompt": [{"role": "user", "content": content}],
+            "completion": [{"role": "assistant", "content": "C"}],
+        }
+
+        with pytest.raises(EmptyField, match="prompt"):
+            to_prompt_completion(row)
+
+    def test_a_turn_without_a_content_key_is_refused(self):
+        row = {"prompt": [{"role": "user"}], "completion": [{"role": "assistant", "content": "C"}]}
+
+        with pytest.raises(EmptyField, match="prompt"):
+            to_prompt_completion(row)
+
+    def test_an_empty_turn_in_the_completion_is_refused(self):
+        row = {
+            "prompt": [{"role": "user", "content": "P"}],
+            "completion": [{"role": "assistant", "content": ""}],
+        }
+
+        with pytest.raises(EmptyField, match="completion"):
+            to_prompt_completion(row)
+
+    def test_an_empty_turn_in_messages_is_refused(self):
+        row = {
+            "messages": [
+                {"role": "user", "content": "Hola"},
+                {"role": "assistant", "content": "   "},
+            ]
+        }
+
+        with pytest.raises(EmptyField, match="messages"):
+            to_prompt_completion(row)
+
+    def test_the_position_of_the_empty_turn_is_named(self):
+        row = {
+            "messages": [
+                {"role": "user", "content": "Hola"},
+                {"role": "assistant", "content": ""},
+                {"role": "user", "content": "¿Y?"},
+                {"role": "assistant", "content": "Ya"},
+            ]
+        }
+
+        with pytest.raises(EmptyField, match="mensaje 2"):
+            to_prompt_completion(row)
 
 
 class TestMixedSchemas:

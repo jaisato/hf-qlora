@@ -205,13 +205,27 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 # excluye de los ids hechos, la vuelve a escribir y el fichero
                 # de salida crece una línea idéntica por reanudación.
                 identifier = identifier_of(value, line)
-                sources[identifier] = digest(raw)
+                source = digest(raw)
+
+                # La huella de `sources` es la de la fila que se quedó con el
+                # id, y una fila rechazada por duplicar uno no se lo quita a la
+                # que ya lo tenía. Sobrescribiéndola, el error permanente de la
+                # segunda fila casaba con la huella de la primera y `--resume`
+                # daba por hecha una petición válida que nunca se generó: el id
+                # constaba como resuelto por el fallo de *otra* línea. El fallo
+                # lleva la huella de su propia línea, que es justo lo que hace
+                # que no case.
+                #
+                # Dos filas con un id no caben en un mapa por id, así que el
+                # duplicado se vuelve a escribir en cada reanudación. Cuesta una
+                # línea de error repetida; lo otro costaba la respuesta.
+                sources.setdefault(identifier, source)
                 failures.append(
                     {
                         "id": identifier,
                         "error": f"{type(exc).__name__}: {exc}",
                         PERMANENT: True,
-                        SOURCE: sources[identifier],
+                        SOURCE: source,
                     }
                 )
     return requests, failures, sources

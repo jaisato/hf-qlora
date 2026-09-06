@@ -189,6 +189,31 @@ class TestReadingAndResuming:
         assert "ya lo usa otra fila" in failures[0]["error"]
         assert failures[0][batch_infer.PERMANENT]
 
+    def test_the_rejected_duplicate_does_not_settle_the_request_that_owns_the_id(self, batch_infer, tmp_path):
+        """La huella del id es la de la fila que se lo quedó.
+
+        Escrita la del duplicado, su error permanente casaba con ella y
+        `--resume` daba por hecha una petición válida que nunca se generó: el
+        id constaba como resuelto por el fallo de *otra* línea, y la respuesta
+        no se producía en esta ejecución ni en ninguna posterior.
+        """
+        source = tmp_path / "in.jsonl"
+        source.write_text(
+            '{"id": "2", "prompt": "Uno"}\n{"prompt": "Dos"}\n',
+            encoding="utf-8",
+        )
+
+        requests, failures, sources = batch_infer.read_requests(source)
+
+        assert [request.id for request in requests] == ["2"]
+        assert failures[0][batch_infer.SOURCE] != sources["2"], "el fallo habla de la otra línea"
+
+        # Y por eso la reanudación vuelve a lanzar la petición: escrito el
+        # error permanente en la salida, el id sigue pendiente.
+        out = write_jsonl(tmp_path / "out.jsonl", failures)
+
+        assert batch_infer.already_done(out, sources) == set()
+
     def test_already_done_reads_the_ids_of_the_output(self, batch_infer, tmp_path):
         path = write_jsonl(tmp_path / "out.jsonl", [{"id": "a", "output": "x"}, {"id": 2, "output": "y"}])
 

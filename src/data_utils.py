@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .chat import validate_completion_roles
+from .chat import validate_completion_roles, validate_conversation_roles
 
 Message = dict[str, Any]
 
@@ -59,9 +59,26 @@ def _prepend_system(prompt: list[Message], system_prompt: str | None) -> list[Me
     return [{"role": "system", "content": system_prompt}, *prompt]
 
 
+def _require_content(messages: list[Message], field: str) -> list[Message]:
+    """Ningún turno de la lista puede venir sin texto.
+
+    La rama de texto plano rechaza el campo vacío; la de lista devolvía los
+    mensajes tal cual, así que un `{"role": "user", "content": ""}` -o sin
+    `content`, que es lo mismo tras aplicar la plantilla- entraba entero. El
+    prompt queda con un turno que no pregunta nada, o la respuesta objetivo con
+    uno que no dice nada, y en los dos casos la fila entrena contra el vacío
+    sin que la loss lo señale: es una fila menos, no un error.
+    """
+    for idx, message in enumerate(messages, start=1):
+        if not _clean(message.get("content")):
+            raise EmptyField(f"El mensaje {idx} de {field} no tiene contenido.")
+
+    return messages
+
+
 def _as_chat_message_list(value: Any, role: str, field: str) -> list[Message]:
     if isinstance(value, list):
-        return value
+        return _require_content(value, field)
     text = _clean(value)
     if not text:
         raise EmptyField(f"El campo {field} está vacío.")
@@ -88,6 +105,7 @@ def split_messages_to_prompt_completion(
 ) -> dict[str, Any]:
     if not messages:
         raise EmptyField("El campo messages está vacío.")
+    _require_content(messages, "messages")
     last_assistant_idx = None
     for idx, msg in enumerate(messages):
         if msg.get("role") == "assistant":
@@ -125,11 +143,23 @@ def to_prompt_completion(example: dict[str, Any], system_prompt: str | None = No
     la loss contra un objetivo que no lo es. La regla vive en la conversión, no
     en quien la llama.
 
+    El prompt se comprueba con la misma regla que exige `/generate`:
+    `[system?] user (assistant user)*`. Sólo se miraba que hubiera *algún*
+    turno `user`, de modo que una fila con dos `user` seguidos, con un `system`
+    en mitad de la conversación o acabada en `assistant` llegaba al
+    entrenamiento: pegada a la completion produce una conversación que las
+    plantillas estrictas (Llama 2, Mistral) rechazan -y el entrenamiento falla
+    al aplicarlas- y que las permisivas (Qwen) convierten en un prompt sin
+    sentido contra el que se mide la loss. Es la misma forma por los dos lados,
+    y ahora la comprueba el mismo código.
+
     Raises:
         DatasetRowError: la fila no encaja en ningún formato conocido.
-        InvalidConversation: la respuesta objetivo no es un turno assistant.
+        InvalidConversation: el prompt no alterna user/assistant, o la
+            respuesta objetivo no es un turno assistant.
     """
     converted = _convert(example, system_prompt=system_prompt)
+    validate_conversation_roles(converted["prompt"])
     validate_completion_roles(converted["completion"])
 
     return converted
