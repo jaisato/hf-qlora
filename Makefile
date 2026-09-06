@@ -1,4 +1,4 @@
-.PHONY: build gpu smoke train api shell chat push merge print-config validate-data evaluate test lint lint-docker format typecheck check lock audit clean
+.PHONY: build gpu smoke train api shell chat push merge print-config validate-data evaluate batch test lint lint-docker format typecheck check lock audit clean
 
 CONFIG ?= configs/qwen15b_8gb.yaml
 PROMPT ?= "Explica en español qué es LoRA y para qué sirve."
@@ -50,6 +50,12 @@ validate-data:
 # mucha paciencia en CPU): va por el servicio `train`, como la inferencia.
 evaluate:
 	docker compose run --rm train python -m src.evaluate --config $(CONFIG)
+
+# Inferencia por lotes: make batch IN=data/prompts.jsonl OUT=outputs/answers.jsonl
+IN ?= data/prompts.jsonl
+OUT ?= outputs/answers.jsonl
+batch:
+	docker compose run --rm train python -m src.batch_infer --config $(CONFIG) --input $(IN) --output $(OUT)
 
 test:
 	$(RUNNER) python -m pytest -q --cov=src --cov=api --cov-report=term-missing --cov-fail-under=80

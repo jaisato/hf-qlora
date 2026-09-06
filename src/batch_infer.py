@@ -1,0 +1,355 @@
+"""Inferencia por lotes sobre un JSONL: `python -m src.batch_infer --input ... --output ...`.
+
+Generar mil respuestas con `src.infer` es mil cargas del modelo, o un bucle a
+mano que se pierde si el proceso se cae. Esto carga el modelo una vez, agrupa
+las peticiones en lotes -que es donde la GPU rinde- y va escribiendo cada
+respuesta en cuanto la tiene, de modo que volver a lanzarlo continúa donde se
+quedó en vez de empezar de cero.
+
+Detalle que importa: el relleno de los lotes va **a la izquierda**. En un
+decoder-only el modelo continúa a partir del último token de la secuencia; con
+relleno a la derecha ese último token es de relleno para todas las filas menos
+la más larga, y esas respuestas salen basura. `load_model_for_inference` ya
+devuelve el tokenizador con `padding_side="left"`, y aquí se vuelve a fijar
+porque de ello depende también el corte del prompt en la salida.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from src.chat import (
+    InvalidConversation,
+    Message,
+    count_prompt_tokens,
+    resolve_context_limit,
+    validate_conversation_roles,
+)
+from src.config import load_train_config
+from src.config_schema import ConfigError
+from src.data_utils import UnknownFormat
+from src.infer import sampling_kwargs
+from src.model_loader import load_model_for_inference
+from src.oom import free_cuda_cache, oom_exception_types
+
+OOM_ERRORS = oom_exception_types()
+
+
+@dataclass
+class Row:
+    """Una petición del fichero de entrada, ya normalizada a conversación."""
+
+    id: str
+    prompt: str
+    system_prompt: str | None
+    history: list[Message]
+
+
+def _clean(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def row_to_request(row: dict[str, Any], line: int) -> Row:
+    """Normaliza una fila de entrada a `(id, conversación)`.
+
+    Admite las mismas formas que el dataset de entrenamiento salvo la respuesta,
+    que aquí es justo lo que falta: `messages`, `prompt` o
+    `instruction`(+`input`).
+
+    Raises:
+        UnknownFormat: si la fila no trae ninguna de ellas.
+        InvalidConversation: si `messages` no alterna papeles.
+    """
+    identifier = str(row.get("id") if row.get("id") is not None else line)
+
+    messages = row.get("messages")
+    if messages is not None:
+        if not isinstance(messages, list) or not messages:
+            raise UnknownFormat("messages tiene que ser una lista de mensajes no vacía.")
+        system = [str(m.get("content", "")) for m in messages if m.get("role") == "system"]
+        history: list[Message] = [
+            {"role": str(m.get("role")), "content": str(m.get("content", ""))}
+            for m in messages
+            if m.get("role") != "system"
+        ]
+        if not history:
+            raise UnknownFormat("messages no trae ningún turno de usuario.")
+        # Misma exigencia que la API: papeles alternos acabando en `user`.
+        validate_conversation_roles(history)
+        return Row(identifier, str(history[-1]["content"]), system[-1] if system else None, history)
+
+    text = _clean(row.get("prompt")) or _clean(row.get("instruction")) or _clean(row.get("question"))
+    if not text:
+        raise UnknownFormat("La fila no tiene prompt, instruction, question ni messages.")
+    context = _clean(row.get("input")) or _clean(row.get("context"))
+    if context:
+        text = f"{text}\n\nEntrada/contexto:\n{context}"
+    return Row(identifier, text, None, [{"role": "user", "content": text}])
+
+
+def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]]]:
+    """Lee el JSONL de entrada; devuelve `(peticiones, filas con problemas)`."""
+    requests: list[Row] = []
+    failures: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line, raw in enumerate(handle, start=1):
+            if not raw.strip():
+                continue
+            try:
+                value = json.loads(raw)
+                if not isinstance(value, dict):
+                    raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
+                requests.append(row_to_request(value, line))
+            except (json.JSONDecodeError, UnknownFormat, InvalidConversation) as exc:
+                failures.append({"id": str(line), "error": f"{type(exc).__name__}: {exc}"})
+    return requests, failures
+
+
+def already_done(path: Path) -> set[str]:
+    """Los ids que ya están en el fichero de salida, para no repetirlos.
+
+    Una línea corrupta -el proceso murió a mitad de escribirla- se ignora: su
+    petición se vuelve a lanzar, que es lo que se quiere.
+    """
+    if not path.is_file():
+        return set()
+    done: set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for raw in handle:
+            if not raw.strip():
+                continue
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict) and value.get("id") is not None:
+                done.add(str(value["id"]))
+    return done
+
+
+def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def generate_batch(
+    model: Any,
+    tokenizer: Any,
+    requests: list[Row],
+    *,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+) -> list[str]:
+    """Genera las respuestas de un lote en una sola llamada a `generate`."""
+    texts = [
+        tokenizer.apply_chat_template(
+            ([{"role": "system", "content": request.system_prompt}] if request.system_prompt else []) + request.history,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        for request in requests
+    ]
+    encoded = tokenizer(texts, return_tensors="pt", padding=True)
+    # Con relleno a la izquierda todas las filas acaban en su último token real
+    # y el prompt ocupa exactamente las mismas posiciones en todas, así que los
+    # tokens nuevos empiezan en el mismo índice para el lote entero.
+    prompt_width = int(encoded["input_ids"].shape[-1])
+
+    device = next(model.parameters()).device
+    inputs = {key: value.to(device) for key, value in encoded.items()}
+    with torch.inference_mode():
+        outputs = model.generate(
+            **inputs,
+            **sampling_kwargs(
+                tokenizer,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+            ),
+        )
+
+    return [str(tokenizer.decode(row[prompt_width:], skip_special_tokens=True)).strip() for row in outputs]
+
+
+def _fits(tokenizer: Any, request: Row, limit: int | None, max_new_tokens: int) -> bool:
+    if limit is None:
+        return True
+    return count_prompt_tokens(tokenizer, request.history, request.system_prompt) + max_new_tokens <= limit
+
+
+def _report(message: str) -> None:
+    """El progreso va a stderr: stdout queda libre para redirigir la salida."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def run(
+    model: Any,
+    tokenizer: Any,
+    requests: list[Row],
+    output: Path,
+    *,
+    batch_size: int = 4,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    top_p: float = 0.9,
+    repetition_penalty: float = 1.05,
+    quiet: bool = False,
+) -> tuple[int, int]:
+    """Genera y va escribiendo en `output`; devuelve `(hechas, fallidas)`."""
+    limit = resolve_context_limit(model, tokenizer)
+    done = failed = 0
+    total = len(requests)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("a", encoding="utf-8") as handle:
+
+        def write(record: dict[str, Any]) -> None:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            # Escribir según se genera es lo que hace útil reanudar: si el
+            # proceso muere, lo hecho está en disco.
+            handle.flush()
+
+        pending: list[Row] = []
+        for request in requests:
+            if _fits(tokenizer, request, limit, max_new_tokens):
+                pending.append(request)
+                continue
+            failed += 1
+            write({"id": request.id, "error": f"el prompt más {max_new_tokens} tokens no cabe en el contexto"})
+
+        for number, batch in enumerate(batches(pending, batch_size), start=1):
+            started = time.monotonic()
+            try:
+                answers = generate_batch(
+                    model,
+                    tokenizer,
+                    batch,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                )
+            except OOM_ERRORS as exc:
+                # El lote entero se pierde, pero el trabajo sigue: se anota el
+                # fallo por fila y se libera la caché para que el lote siguiente
+                # no herede la fragmentación. Con --batch-size 1 se reintentan.
+                free_cuda_cache()
+                failed += len(batch)
+                for request in batch:
+                    write({"id": request.id, "error": f"{type(exc).__name__}: sin memoria en el dispositivo"})
+                if not quiet:
+                    _report(f"lote {number}: sin memoria, {len(batch)} filas marcadas como fallidas")
+                continue
+
+            for request, answer in zip(batch, answers, strict=True):
+                write({"id": request.id, "prompt": request.prompt, "output": answer})
+            done += len(batch)
+            if not quiet:
+                elapsed = time.monotonic() - started
+                _report(f"[{done + failed}/{total}] lote de {len(batch)} en {elapsed:.1f}s")
+
+    return done, failed
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Genera respuestas para un JSONL de peticiones, por lotes.")
+    parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
+    parser.add_argument("--input", required=True, help="JSONL con prompt/instruction/messages por línea.")
+    parser.add_argument("--output", required=True, help="JSONL de salida; si existe, se continúa.")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--max-new-tokens", type=int, default=None)
+    parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el base.")
+    parser.add_argument("--limit", type=int, default=None, help="Procesa como mucho N peticiones pendientes.")
+    parser.add_argument("--no-4bit", action="store_true")
+    parser.add_argument("--quiet", action="store_true", help="Sin progreso en stderr.")
+    args = parser.parse_args(argv)
+
+    if args.batch_size < 1:
+        print("--batch-size tiene que ser 1 o más.", file=sys.stderr)
+        return 2
+
+    try:
+        config = load_train_config(args.config)
+    except (ConfigError, FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    input_path = Path(args.input)
+    if not input_path.is_file():
+        print(f"No existe el fichero de entrada: {input_path}", file=sys.stderr)
+        return 2
+    output_path = Path(args.output)
+
+    requests, failures = read_requests(input_path)
+    done_ids = already_done(output_path)
+    skipped = [request for request in requests if request.id in done_ids]
+    pending = [request for request in requests if request.id not in done_ids]
+    if args.limit:
+        pending = pending[: args.limit]
+
+    if not args.quiet:
+        _report(
+            f"{len(requests)} peticiones leídas, {len(skipped)} ya en {output_path}, "
+            f"{len(pending)} por generar, {len(failures)} ilegibles"
+        )
+
+    if not pending:
+        _write_failures(output_path, failures, done_ids)
+        return 1 if failures else 0
+
+    adapter = args.adapter_dir or config.training.final_adapter_dir
+    model, tokenizer = load_model_for_inference(
+        base_model_id=config.model.base_model_id,
+        adapter_dir_or_repo=adapter,
+        use_4bit=not args.no_4bit and config.model.use_4bit,
+        trust_remote_code=config.model.trust_remote_code,
+        mixed_precision=config.model.mixed_precision,
+        attn_implementation=config.model.attn_implementation,
+    )
+    # De esto depende que las respuestas del lote no salgan de tokens de relleno.
+    tokenizer.padding_side = "left"
+
+    generated, failed = run(
+        model,
+        tokenizer,
+        pending,
+        output_path,
+        batch_size=args.batch_size,
+        max_new_tokens=args.max_new_tokens or config.generation.max_new_tokens,
+        temperature=config.generation.temperature,
+        top_p=config.generation.top_p,
+        repetition_penalty=config.generation.repetition_penalty,
+        quiet=args.quiet,
+    )
+    _write_failures(output_path, failures, done_ids)
+
+    if not args.quiet:
+        _report(f"Listo: {generated} generadas, {failed + len(failures)} con error, en {output_path}")
+    return 1 if failed or failures else 0
+
+
+def _write_failures(output: Path, failures: list[dict[str, Any]], done_ids: set[str]) -> None:
+    """Deja constancia de las filas ilegibles en la salida, sin repetirlas al reanudar."""
+    pending = [failure for failure in failures if failure["id"] not in done_ids]
+    if not pending:
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("a", encoding="utf-8") as handle:
+        for failure in pending:
+            handle.write(json.dumps(failure, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

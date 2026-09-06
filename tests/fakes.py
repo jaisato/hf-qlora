@@ -39,6 +39,7 @@ PROJECT_MODULES_BOUND_TO_ML = (
     "src.check_gpu",
     "src.oom",
     "src.evaluate",
+    "src.batch_infer",
     "api.app",
 )
 
@@ -58,10 +59,16 @@ class FakeOutOfMemoryError(RuntimeError):
 
 
 class FakeTensor(list):
-    """Lista con `.shape` y `.to()`: lo justo que usa `generate_text`."""
+    """Lista con `.shape` y `.to()`: lo justo que usa `generate_text`.
+
+    Una lista de listas se comporta como un tensor 2D (lotes), así que
+    `shape[-1]` es el ancho en los dos casos.
+    """
 
     @property
     def shape(self) -> tuple[int, int]:
+        if self and isinstance(self[0], list):
+            return (len(self), len(self[0]))
         return (1, len(self))
 
     def to(self, device: Any) -> FakeTensor:
@@ -138,7 +145,11 @@ class FakeModel:
         if streamer is not None:
             streamer.end()
 
-        return [FakeTensor([*kwargs["input_ids"], *emitted])]
+        input_ids = kwargs["input_ids"]
+        if input_ids and isinstance(input_ids[0], list):
+            # Lote: cada fila continúa con los mismos tokens nuevos.
+            return FakeTensor([FakeTensor([*row, *emitted]) for row in input_ids])
+        return [FakeTensor([*input_ids, *emitted])]
 
     def merge_and_unload(self) -> FakeModel:
         return self
@@ -174,6 +185,7 @@ class FakeTokenizer:
             self.model_max_length = model_max_length
         self.strict = strict
         self.pad_token = pad_token
+        self.pad_token_id = -1
         self.eos_token = "<eos>"
         self.eos_token_id = 0
         self.padding_side = "right"
@@ -188,9 +200,33 @@ class FakeTokenizer:
             _assert_alternating(messages)
         return "".join(str(m["content"]) for m in messages)
 
-    def __call__(self, text: str, return_tensors: str | None = None) -> dict[str, Any]:
+    def __call__(
+        self,
+        text: str | list[str],
+        return_tensors: str | None = None,
+        padding: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        if isinstance(text, (list, tuple)):
+            return self._encode_batch(list(text), padding=padding)
         ids = list(range(len(text)))
         return {"input_ids": FakeTensor(ids) if return_tensors else ids}
+
+    def _encode_batch(self, texts: list[str], padding: bool) -> dict[str, Any]:
+        """Rellena por el lado que diga `padding_side`, como el tokenizador real."""
+        rows = [list(range(len(item))) for item in texts]
+        width = max((len(row) for row in rows), default=0) if padding else 0
+        padded, mask = [], []
+        for row in rows:
+            gap = [self.pad_token_id] * (width - len(row))
+            attention = [0] * len(gap)
+            if self.padding_side == "left":
+                padded.append(FakeTensor([*gap, *row]))
+                mask.append(FakeTensor([*attention, *[1] * len(row)]))
+            else:
+                padded.append(FakeTensor([*row, *gap]))
+                mask.append(FakeTensor([*[1] * len(row), *attention]))
+        return {"input_ids": FakeTensor(padded), "attention_mask": FakeTensor(mask)}
 
     def decode(self, ids: Iterable[int], skip_special_tokens: bool = True) -> str:
         return " ".join(str(int(i)) for i in ids)

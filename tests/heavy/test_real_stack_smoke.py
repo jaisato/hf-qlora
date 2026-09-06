@@ -198,6 +198,34 @@ class TestGeneration:
         assert excinfo.value.limit == 32
 
 
+class TestBatchInference:
+    def test_batched_generation_with_real_left_padding(self, tiny_model_dir, tmp_path):
+        """Lo que los dobles no pueden comprobar: el relleno real del tokenizador.
+
+        Con `padding_side="left"` los tokens nuevos empiezan en la misma
+        posición para todas las filas del lote; con relleno a la derecha el
+        corte se llevaría por delante tokens reales de las filas cortas.
+        """
+        import json
+
+        from src.batch_infer import row_to_request, run
+
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        assert tokenizer.padding_side == "left"
+        requests = [
+            row_to_request({"id": "corto", "prompt": "hola"}, 1),
+            row_to_request({"id": "largo", "prompt": "hola mundo adiós"}, 2),
+        ]
+        output = tmp_path / "out.jsonl"
+
+        done, failed = run(model, tokenizer, requests, output, batch_size=2, max_new_tokens=2, quiet=True)
+
+        assert (done, failed) == (2, 0)
+        rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert {row["id"] for row in rows} == {"corto", "largo"}
+        assert all("output" in row for row in rows)
+
+
 class TestMergeAdapter:
     def test_merge_end_to_end_with_a_tiny_adapter(self, tiny_model_dir, tmp_path):
         base = transformers.AutoModelForCausalLM.from_pretrained(str(tiny_model_dir), dtype=torch.float32)

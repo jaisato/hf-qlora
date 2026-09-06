@@ -279,6 +279,38 @@ curl -i http://localhost:8000/health
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
 
+## Inferencia por lotes (JSONL → JSONL)
+
+Para responder a muchas peticiones de una vez sin cargar el modelo mil veces:
+
+```bash
+make batch IN=data/prompts.jsonl OUT=outputs/answers.jsonl
+# o directamente:
+python -m src.batch_infer --config configs/qwen15b_8gb.yaml \
+  --input data/prompts.jsonl --output outputs/answers.jsonl \
+  --batch-size 4 --max-new-tokens 256
+```
+
+Cada línea de entrada puede traer `prompt`, `instruction` (+`input`) o
+`messages`, con un `id` opcional (si no lo hay, el id es el número de línea).
+Cada línea de salida es `{"id", "prompt", "output"}`, o `{"id", "error"}` si esa
+petición no se pudo atender.
+
+- **Reanudable**: la salida se escribe según se genera y al volver a lanzarlo se
+  saltan los `id` que ya están en el fichero. Un proceso muerto a mitad no
+  obliga a repetir nada (una última línea a medio escribir se ignora y esa
+  petición se reintenta).
+- **Por lotes**, que es donde la GPU rinde, con relleno **a la izquierda**: en un
+  decoder-only el modelo continúa a partir del último token, así que rellenar
+  por la derecha haría que las filas cortas continuaran a partir de tokens de
+  relleno y sus respuestas salieran basura.
+- Un prompt que no cabe en el contexto, o un lote que se queda sin memoria, se
+  anotan como error en su línea y el trabajo sigue; con `--batch-size 1` se
+  reintenta lo que falló. El código de salida es 1 si hubo algún error.
+- El progreso va a **stderr**, así que `stdout` queda libre.
+- `--limit N` procesa sólo N pendientes (útil para probar), `--adapter-dir` sirve
+  otro adaptador y `--quiet` calla el progreso.
+
 ## Evaluar el adaptador entrenado
 
 `all_metrics.json` guarda la pérdida del último paso de entrenamiento, que
@@ -487,6 +519,7 @@ make merge      # fusiona adaptador y modelo base
 make print-config # valida el YAML y enseña la configuración resuelta
 make validate-data # revisa el dataset antes de entrenar
 make evaluate   # loss y perplexity del adaptador sobre dataset.eval_file
+make batch IN=data/prompts.jsonl OUT=outputs/answers.jsonl  # inferencia por lotes
 make clean      # borra outputs/, wandb/ y cachés
 ```
 
@@ -568,6 +601,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 │   ├── print_config.py        imprime la configuración resuelta
 │   ├── validate_dataset.py    revisa el dataset antes de entrenar
 │   ├── evaluate.py            loss/perplexity de un adaptador
+│   ├── batch_infer.py         inferencia por lotes, reanudable
 │   ├── model_loader.py, data_utils.py, chat.py, config.py, oom.py, check_gpu.py
 ├── tests/                     suite ligera (sin torch) y tests/heavy (pila real, CI)
 ├── model_card_template.md     plantilla de la card del adaptador

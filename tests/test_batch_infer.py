@@ -1,0 +1,385 @@
+"""Inferencia por lotes: `python -m src.batch_infer`."""
+
+from __future__ import annotations
+
+import importlib
+import json
+
+import pytest
+import yaml
+
+from tests.fakes import FakeModel, FakeTokenizer
+
+REQUESTS = [
+    {"id": "a", "prompt": "Uno"},
+    {"id": "b", "instruction": "Dos", "input": "contexto"},
+    {"id": "c", "messages": [{"role": "user", "content": "Tres"}]},
+]
+
+
+@pytest.fixture
+def batch_infer(ml_stubs):
+    return importlib.import_module("src.batch_infer")
+
+
+def write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def read_jsonl(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def write_config(tmp_path, overrides=None):
+    data = {
+        "model": {"base_model_id": "org/modelo", "use_4bit": False},
+        "training": {"output_dir": str(tmp_path / "out")},
+        "generation": {"max_new_tokens": 16},
+    }
+    for section, values in (overrides or {}).items():
+        data.setdefault(section, {}).update(values)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+class TestRowToRequest:
+    def test_plain_prompt(self, batch_infer):
+        request = batch_infer.row_to_request({"prompt": "Hola"}, line=3)
+
+        assert request.id == "3"
+        assert request.history == [{"role": "user", "content": "Hola"}]
+        assert request.system_prompt is None
+
+    def test_explicit_id_wins_over_the_line_number(self, batch_infer):
+        assert batch_infer.row_to_request({"id": 42, "prompt": "Hola"}, line=1).id == "42"
+
+    def test_instruction_and_context_are_joined(self, batch_infer):
+        request = batch_infer.row_to_request({"instruction": "Resume", "input": "Un texto"}, line=1)
+
+        assert "Resume" in request.prompt
+        assert "Un texto" in request.prompt
+
+    def test_messages_keep_the_history_and_lift_the_system_prompt(self, batch_infer):
+        row = {
+            "messages": [
+                {"role": "system", "content": "Eres útil"},
+                {"role": "user", "content": "Uno"},
+                {"role": "assistant", "content": "Dos"},
+                {"role": "user", "content": "Tres"},
+            ]
+        }
+
+        request = batch_infer.row_to_request(row, line=1)
+
+        assert request.system_prompt == "Eres útil"
+        assert [m["role"] for m in request.history] == ["user", "assistant", "user"]
+        assert request.prompt == "Tres"
+
+    @pytest.mark.parametrize(
+        "row",
+        [{}, {"prompt": "  "}, {"messages": []}, {"messages": "no soy una lista"}, {"messages": [{"role": "system"}]}],
+    )
+    def test_rows_that_are_not_a_request(self, batch_infer, row):
+        from src.data_utils import UnknownFormat
+
+        with pytest.raises(UnknownFormat):
+            batch_infer.row_to_request(row, line=1)
+
+    def test_messages_with_bad_roles(self, batch_infer):
+        from src.chat import InvalidConversation
+
+        with pytest.raises(InvalidConversation):
+            batch_infer.row_to_request({"messages": [{"role": "assistant", "content": "Hola"}]}, line=1)
+
+
+class TestReadingAndResuming:
+    def test_reads_requests_and_records_the_unreadable_ones(self, batch_infer, tmp_path):
+        path = tmp_path / "in.jsonl"
+        path.write_text('{"prompt": "Uno"}\n{roto\n[1]\n{"nada": 1}\n', encoding="utf-8")
+
+        requests, failures = batch_infer.read_requests(path)
+
+        assert [request.id for request in requests] == ["1"]
+        assert [failure["id"] for failure in failures] == ["2", "3", "4"]
+
+    def test_already_done_reads_the_ids_of_the_output(self, batch_infer, tmp_path):
+        path = write_jsonl(tmp_path / "out.jsonl", [{"id": "a", "output": "x"}, {"id": 2, "output": "y"}])
+
+        assert batch_infer.already_done(path) == {"a", "2"}
+
+    def test_a_missing_output_has_nothing_done(self, batch_infer, tmp_path):
+        assert batch_infer.already_done(tmp_path / "nope.jsonl") == set()
+
+    def test_a_half_written_line_is_ignored_so_the_row_is_retried(self, batch_infer, tmp_path):
+        path = tmp_path / "out.jsonl"
+        path.write_text('{"id": "a", "output": "x"}\n{"id": "b", "outp\n', encoding="utf-8")
+
+        assert batch_infer.already_done(path) == {"a"}
+
+    def test_batches_of_the_requested_size(self, batch_infer):
+        assert [len(batch) for batch in batch_infer.batches(list(range(7)), 3)] == [3, 3, 1]
+
+
+class TestGenerateBatch:
+    def test_one_generate_call_for_the_whole_batch(self, batch_infer):
+        model, tokenizer = FakeModel(new_tokens=[1, 2]), FakeTokenizer()
+        tokenizer.padding_side = "left"
+        requests = [batch_infer.row_to_request(row, line=index) for index, row in enumerate(REQUESTS)]
+
+        answers = batch_infer.generate_batch(model, tokenizer, requests, max_new_tokens=4)
+
+        assert len(model.generate_calls) == 1
+        assert answers == ["1 2", "1 2", "1 2"]
+
+    def test_left_padding_keeps_every_answer_free_of_the_prompt(self, batch_infer):
+        """Con relleno a la derecha el corte se comería tokens reales de las filas cortas."""
+        model, tokenizer = FakeModel(new_tokens=[5]), FakeTokenizer()
+        tokenizer.padding_side = "left"
+        requests = [
+            batch_infer.row_to_request({"prompt": "corto"}, line=1),
+            batch_infer.row_to_request({"prompt": "un prompt bastante más largo"}, line=2),
+        ]
+
+        answers = batch_infer.generate_batch(model, tokenizer, requests, max_new_tokens=2)
+
+        assert answers == ["5", "5"]
+        input_ids = model.generate_calls[0]["input_ids"]
+        assert input_ids.shape[0] == 2
+        # La fila corta lleva relleno delante, no detrás.
+        assert input_ids[0][0] == tokenizer.pad_token_id
+
+    def test_the_system_prompt_is_rendered_once_per_row(self, batch_infer):
+        model, tokenizer = FakeModel(), FakeTokenizer()
+        request = batch_infer.row_to_request(
+            {"messages": [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]}, line=1
+        )
+
+        batch_infer.generate_batch(model, tokenizer, [request])
+
+        assert [m["role"] for m in tokenizer.template_calls[-1]] == ["system", "user"]
+
+
+class TestRun:
+    def _requests(self, batch_infer, rows=None):
+        return [batch_infer.row_to_request(row, line=index + 1) for index, row in enumerate(rows or REQUESTS)]
+
+    def test_writes_one_line_per_request(self, batch_infer, tmp_path):
+        output = tmp_path / "out.jsonl"
+
+        done, failed = batch_infer.run(
+            FakeModel(), FakeTokenizer(), self._requests(batch_infer), output, batch_size=2, quiet=True
+        )
+
+        assert (done, failed) == (3, 0)
+        rows = read_jsonl(output)
+        assert [row["id"] for row in rows] == ["a", "b", "c"]
+        assert all(row["output"] for row in rows)
+        assert rows[0]["prompt"] == "Uno"
+
+    def test_appends_to_an_existing_output(self, batch_infer, tmp_path):
+        output = write_jsonl(tmp_path / "out.jsonl", [{"id": "z", "output": "vieja"}])
+
+        batch_infer.run(FakeModel(), FakeTokenizer(), self._requests(batch_infer), output, quiet=True)
+
+        assert [row["id"] for row in read_jsonl(output)] == ["z", "a", "b", "c"]
+
+    def test_progress_goes_to_stderr(self, batch_infer, tmp_path, capsys):
+        batch_infer.run(FakeModel(), FakeTokenizer(), self._requests(batch_infer), tmp_path / "out.jsonl", batch_size=2)
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "[2/3]" in captured.err
+
+    def test_a_request_that_does_not_fit_is_recorded_and_skipped(self, batch_infer, tmp_path):
+        model = FakeModel(max_position_embeddings=8)
+        output = tmp_path / "out.jsonl"
+        requests = self._requests(batch_infer, [{"id": "corto", "prompt": "hi"}, {"id": "largo", "prompt": "x" * 50}])
+
+        done, failed = batch_infer.run(
+            model, FakeTokenizer(), requests, output, max_new_tokens=2, batch_size=2, quiet=True
+        )
+
+        assert (done, failed) == (1, 1)
+        rows = {row["id"]: row for row in read_jsonl(output)}
+        assert "no cabe en el contexto" in rows["largo"]["error"]
+        assert rows["corto"]["output"]
+
+    def test_an_oom_marks_the_batch_and_keeps_going(self, stub_factory, tmp_path):
+        stubs = stub_factory(cuda=True)
+        batch_infer = importlib.import_module("src.batch_infer")
+        model = FakeModel()
+        calls = {"n": 0}
+        original = model.generate
+
+        def flaky(**kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise stubs.torch.cuda.OutOfMemoryError("CUDA out of memory")
+            return original(**kwargs)
+
+        model.generate = flaky
+        output = tmp_path / "out.jsonl"
+
+        done, failed = batch_infer.run(
+            model, FakeTokenizer(), self._requests(batch_infer), output, batch_size=2, quiet=True
+        )
+
+        assert (done, failed) == (1, 2)
+        rows = {row["id"]: row for row in read_jsonl(output)}
+        assert "sin memoria" in rows["a"]["error"]
+        assert rows["c"]["output"]
+        assert stubs.calls["empty_cache"]
+
+
+class TestCommand:
+    def test_end_to_end(self, batch_infer, tmp_path, capsys):
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+
+        code = batch_infer.main(
+            ["--config", str(config), "--input", str(tmp_path / "in.jsonl"), "--output", str(output)]
+        )
+
+        assert code == 0
+        assert len(read_jsonl(output)) == 3
+        assert "3 peticiones leídas" in capsys.readouterr().err
+
+    def test_running_it_again_generates_nothing_new(self, batch_infer, tmp_path, ml_stubs):
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+        argv = ["--config", str(config), "--input", str(tmp_path / "in.jsonl"), "--output", str(output), "--quiet"]
+
+        assert batch_infer.main(argv) == 0
+        generate_calls = len(ml_stubs.model.generate_calls)
+
+        assert batch_infer.main(argv) == 0
+
+        assert len(read_jsonl(output)) == 3
+        assert len(ml_stubs.model.generate_calls) == generate_calls
+
+    def test_limit_stops_after_n_pending(self, batch_infer, tmp_path):
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+
+        batch_infer.main(
+            [
+                "--config",
+                str(config),
+                "--input",
+                str(tmp_path / "in.jsonl"),
+                "--output",
+                str(output),
+                "--limit",
+                "1",
+                "--quiet",
+            ]
+        )
+
+        assert [row["id"] for row in read_jsonl(output)] == ["a"]
+
+    def test_unreadable_rows_are_written_and_the_exit_code_is_one(self, batch_infer, tmp_path):
+        path = tmp_path / "in.jsonl"
+        path.write_text('{"prompt": "Uno"}\n{"nada": 1}\n', encoding="utf-8")
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+
+        code = batch_infer.main(["--config", str(config), "--input", str(path), "--output", str(output), "--quiet"])
+
+        assert code == 1
+        rows = {row["id"]: row for row in read_jsonl(output)}
+        assert "UnknownFormat" in rows["2"]["error"]
+        assert rows["1"]["output"]
+
+    def test_the_tokenizer_pads_on_the_left(self, batch_infer, tmp_path, ml_stubs):
+        ml_stubs.tokenizer.padding_side = "right"
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        config = write_config(tmp_path)
+
+        batch_infer.main(
+            [
+                "--config",
+                str(config),
+                "--input",
+                str(tmp_path / "in.jsonl"),
+                "--output",
+                str(tmp_path / "out.jsonl"),
+                "--quiet",
+            ]
+        )
+
+        assert ml_stubs.tokenizer.padding_side == "left"
+
+    def test_adapter_override(self, batch_infer, tmp_path, ml_stubs):
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS[:1])
+        config = write_config(tmp_path)
+
+        batch_infer.main(
+            [
+                "--config",
+                str(config),
+                "--input",
+                str(tmp_path / "in.jsonl"),
+                "--output",
+                str(tmp_path / "out.jsonl"),
+                "--adapter-dir",
+                "usuario/adaptador",
+                "--quiet",
+            ]
+        )
+
+        assert ml_stubs.calls["PeftModel.from_pretrained"][0]["adapter"] == "usuario/adaptador"
+
+    def test_missing_input_exits_two(self, batch_infer, tmp_path, capsys):
+        config = write_config(tmp_path)
+
+        code = batch_infer.main(
+            ["--config", str(config), "--input", str(tmp_path / "nope.jsonl"), "--output", str(tmp_path / "o.jsonl")]
+        )
+
+        assert code == 2
+        assert "No existe el fichero de entrada" in capsys.readouterr().err
+
+    def test_invalid_config_exits_two(self, batch_infer, tmp_path, capsys):
+        path = tmp_path / "bad.yaml"
+        path.write_text(yaml.safe_dump({"training": {"max_lenght": 1}}), encoding="utf-8")
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+
+        code = batch_infer.main(
+            ["--config", str(path), "--input", str(tmp_path / "in.jsonl"), "--output", str(tmp_path / "o.jsonl")]
+        )
+
+        assert code == 2
+        assert "training.max_lenght" in capsys.readouterr().err
+
+    def test_a_batch_size_below_one_exits_two(self, batch_infer, tmp_path, capsys):
+        code = batch_infer.main(
+            ["--input", str(tmp_path / "in.jsonl"), "--output", str(tmp_path / "o.jsonl"), "--batch-size", "0"]
+        )
+
+        assert code == 2
+        assert "--batch-size" in capsys.readouterr().err
+
+    def test_nothing_pending_does_not_load_the_model(self, batch_infer, tmp_path, ml_stubs):
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        write_jsonl(tmp_path / "out.jsonl", [{"id": row["id"]} for row in REQUESTS])
+        config = write_config(tmp_path)
+
+        code = batch_infer.main(
+            [
+                "--config",
+                str(config),
+                "--input",
+                str(tmp_path / "in.jsonl"),
+                "--output",
+                str(tmp_path / "out.jsonl"),
+                "--quiet",
+            ]
+        )
+
+        assert code == 0
+        assert ml_stubs.calls["AutoModelForCausalLM.from_pretrained"] == []
