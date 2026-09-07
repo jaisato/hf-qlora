@@ -297,13 +297,23 @@ respuesta = client.chat.completions.create(
 | `n` | Sólo `1`: pedir más responde 422 en vez de devolver menos de lo pedido en silencio. |
 | `stop`, `seed`, `logprobs`, `tools`, `presence_penalty`, `frequency_penalty`... | Se **ignoran**. Rechazarlos rompería a clientes que los mandan por defecto; aplicarlos a medias sería peor. |
 
-`finish_reason` es `length` cuando se agotó `max_tokens` y `stop` cuando el
-modelo terminó solo. La respuesta trae `usage` con los tokens de prompt y de
-respuesta contados con el tokenizador. Los errores usan el cuerpo que esperan
-esos clientes (`{"error": {"message", "type", "code"}}`); las respuestas 422 de
-validación del propio cuerpo (un `role` inexistente, por ejemplo) llegan con el
-formato de FastAPI. No hay autenticación: es un servidor local, y cualquier
-`api_key` vale.
+`finish_reason` es `stop` cuando el modelo terminó solo y `length` cuando se
+agotó `max_tokens`. Manda el token de fin de secuencia, no la cuenta: una
+respuesta que lo pone justo en el último token disponible los ha gastado todos
+y aun así la cerró el modelo, así que se anuncia como `stop`. La respuesta trae
+`usage` con los tokens de prompt y de respuesta contados con el tokenizador.
+
+**Todos** los errores de `/v1/...` usan el cuerpo que esperan esos clientes,
+las 422 de validación del propio cuerpo incluidas (un `role` inexistente, un
+`n` distinto de 1, un `messages` vacío):
+
+```json
+{"error": {"message": "messages: List should have at least 1 item after validation, not 0", "type": "invalid_request_error", "code": 422}}
+```
+
+El `{"detail": [...]}` de FastAPI es lo que sigue llegando fuera de `/v1`
+(`/generate`, `/generate/stream`), donde no hay cliente de OpenAI que leerlo.
+No hay autenticación: es un servidor local, y cualquier `api_key` vale.
 
 ### Variables de entorno de la API
 

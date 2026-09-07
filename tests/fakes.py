@@ -139,6 +139,9 @@ class FakeModel:
         streamer = kwargs.get("streamer")
         criteria = kwargs.get("stopping_criteria")
 
+        prompt = kwargs["input_ids"]
+        sequence = list(prompt[0]) if prompt and isinstance(prompt[0], list) else list(prompt)
+
         emitted: list[int] = []
         pending: list[int] = []
         for token in self.new_tokens:
@@ -146,14 +149,19 @@ class FakeModel:
                 self.before_token(token)
             emitted.append(token)
             pending.append(token)
+            sequence.append(token)
             if streamer is not None and len(pending) >= self.chunk_every:
                 streamer.put(" ".join(str(t) for t in pending) + " ")
                 pending = []
-            # Después del token, como transformers. Consultándolos antes, este
-            # doble era más indulgente que el modelo real: un stop ya marcado
-            # producía cero tokens aquí y uno de verdad allí, y la diferencia
-            # sólo salía en el job pesado de CI.
-            if criteria is not None and criteria(kwargs.get("input_ids"), None):
+            # Después del token, como transformers, y con la secuencia hasta
+            # ese momento -no con el prompt-: los criterios reales la reciben
+            # completa, y es de su último token de donde sale si la respuesta
+            # la cerró el modelo. Pasando el prompt, este doble no podía
+            # distinguirlo. Consultarlos antes también lo hacía más indulgente
+            # que el modelo real: un stop ya marcado producía cero tokens aquí
+            # y uno de verdad allí, y la diferencia sólo salía en el job pesado
+            # de CI.
+            if criteria is not None and criteria([sequence], None):
                 break
         if streamer is not None:
             if pending:

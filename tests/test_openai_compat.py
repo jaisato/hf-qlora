@@ -270,6 +270,34 @@ class TestStreaming:
 
         assert chunks(response.text)[-1]["choices"][0]["finish_reason"] == "length"
 
+    def test_finish_reason_is_stop_when_the_model_closes_on_its_last_token(self, stub_factory):
+        """El EOS manda sobre la cuenta.
+
+        Una respuesta que termina con el fin de secuencia justo en el último
+        token del presupuesto los ha gastado todos y aun así la cerró el
+        modelo. Anunciada como "length" -que es lo que decía la cuenta a
+        secas-, un cliente que continúa al ver "length" pedía la continuación
+        de una respuesta que ya estaba entera.
+        """
+        stubs = stub_factory()
+        # El último token es el EOS del tokenizador doble (0), y son exactamente
+        # los tres que se piden.
+        stubs.model = FakeModel(new_tokens=[7, 8, 0])
+        app_module = importlib.import_module("api.app")
+
+        with TestClient(app_module.app) as client:
+            wait_until_loaded(client)
+            streamed = client.post(
+                "/v1/chat/completions",
+                json={"messages": MESSAGES, "stream": True, "max_tokens": 3},
+            )
+            whole = client.post("/v1/chat/completions", json={"messages": MESSAGES, "max_tokens": 3})
+
+        assert chunks(streamed.text)[-1]["choices"][0]["finish_reason"] == "stop"
+        body = whole.json()
+        assert body["choices"][0]["finish_reason"] == "stop"
+        assert body["usage"]["completion_tokens"] == 3, "los tres tokens se generaron"
+
     def test_finish_reason_counts_tokens_and_not_the_streamers_chunks(self, stub_factory):
         """Un trozo del streamer puede llevar varios tokens.
 

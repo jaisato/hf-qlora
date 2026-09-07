@@ -599,8 +599,18 @@ def _completion_id() -> str:
     return f"chatcmpl-{uuid.uuid4().hex}"
 
 
-def _finish_reason(completion_tokens: int, max_new_tokens: int) -> Literal["stop", "length"]:
-    return "length" if completion_tokens >= max_new_tokens else "stop"
+def _finish_reason(usage: StreamUsage, max_new_tokens: int) -> Literal["stop", "length"]:
+    """Quién cerró la respuesta: el modelo ("stop") o el presupuesto ("length").
+
+    El EOS manda sobre la cuenta. Una respuesta que termina justo en el último
+    token disponible los ha gastado todos y aun así la cerró el modelo;
+    anunciada como "length", un cliente que continúa al ver "length" pedía la
+    continuación de algo que ya estaba entero.
+    """
+    if usage.ended_at_eos:
+        return "stop"
+
+    return "length" if usage.completion_tokens >= max_new_tokens else "stop"
 
 
 def _complete(
@@ -609,8 +619,8 @@ def _complete(
     conversation: list[Message],
     system_prompt: str | None,
     req: GenerateRequest,
-) -> tuple[str, int, int]:
-    """Genera la respuesta entera; devuelve `(texto, tokens de prompt, tokens generados)`."""
+) -> tuple[str, int, StreamUsage]:
+    """Genera la respuesta entera; devuelve `(texto, tokens de prompt, cómo terminó)`."""
     prepared, _ = _trim_and_prepare(model, tokenizer, conversation, system_prompt, req)
     # El contador lo llena `generate`, como en el streaming. Volver a tokenizar
     # el texto decodificado contaba otra cosa.
@@ -625,7 +635,7 @@ def _complete(
         repetition_penalty=req.repetition_penalty,
         usage=usage,
     )
-    return text, prepared.prompt_tokens, usage.completion_tokens
+    return text, prepared.prompt_tokens, usage
 
 
 def _chunk(completion_id: str, created: int, model: str, delta: dict[str, Any], finish: str | None) -> str:
@@ -670,9 +680,7 @@ async def _stream_chat_completion(
         )
         async for delta in _aiter(tokens):
             yield _chunk(completion_id, created, model_name, {"content": delta}, None)
-        yield _chunk(
-            completion_id, created, model_name, {}, _finish_reason(usage.completion_tokens, req.max_new_tokens)
-        )
+        yield _chunk(completion_id, created, model_name, {}, _finish_reason(usage, req.max_new_tokens))
         yield SSE_DONE
     except GenerationBusy as exc:
         log.warning("%s", exc)
@@ -729,7 +737,7 @@ async def chat_completions(body: ChatCompletionRequest) -> Any:
         )
 
     try:
-        text, prompt_tokens, completion_tokens = await run_in_threadpool(
+        text, prompt_tokens, usage = await run_in_threadpool(
             _complete,
             state["model"],
             state["tokenizer"],
@@ -760,12 +768,12 @@ async def chat_completions(body: ChatCompletionRequest) -> Any:
         choices=[
             ChatCompletionChoice(
                 message=ChatCompletionMessage(content=text),
-                finish_reason=_finish_reason(completion_tokens, req.max_new_tokens),
+                finish_reason=_finish_reason(usage, req.max_new_tokens),
             )
         ],
         usage=ChatCompletionUsage(
             prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
+            completion_tokens=usage.completion_tokens,
+            total_tokens=prompt_tokens + usage.completion_tokens,
         ),
     )

@@ -187,6 +187,10 @@ def generate_from_prepared(
     new_tokens = output[0][prepared.inputs["input_ids"].shape[-1] :]
     if usage is not None:
         usage.completion_tokens = len(new_tokens)
+        # Quién cerró la respuesta, que el número por sí solo no dice: un EOS
+        # en el último token del presupuesto los gasta todos y aun así es el
+        # modelo el que terminó.
+        usage.ended_at_eos = ends_with_eos(new_tokens, eos_token_ids(tokenizer, model))
     return str(tokenizer.decode(new_tokens, skip_special_tokens=True)).strip()
 
 
@@ -222,7 +226,7 @@ def generate_text(
 
 @dataclass
 class StreamUsage:
-    """Cuántos tokens ha generado un streaming.
+    """Cómo ha terminado una generación: cuántos tokens, y si los cerró el modelo.
 
     Los trozos que emite `TextIteratorStreamer` no son tokens: decodifica y
     entrega texto cuando tiene un fragmento imprimible, así que varios tokens
@@ -230,23 +234,87 @@ class StreamUsage:
     trozos daba menos de los que había, y una respuesta que había agotado
     `max_new_tokens` se cerraba con `finish_reason: "stop"` -que le dice al
     cliente que el modelo terminó por su cuenta- en vez de con `"length"`.
+
+    El número tampoco basta por sí solo, en el otro sentido: una respuesta que
+    termina con el EOS justo en el último token del presupuesto los ha gastado
+    todos y aun así la cerró el modelo. Contando nada más, se anunciaba como
+    `"length"`, y un cliente que continúa al ver "length" pedía la
+    continuación de una respuesta que ya estaba entera.
     """
 
     completion_tokens: int = 0
+    """Tokens generados de verdad, los que salieron de `generate`."""
+
+    ended_at_eos: bool = False
+    """Si el último token generado fue un fin de secuencia."""
 
 
 class _CountGeneratedTokens(StoppingCriteria):
-    """No para nada: cuenta.
+    """No para nada: mira.
 
-    Los criterios de parada se consultan una vez por token generado, que es
-    justo el número que hace falta y que el streamer no puede dar.
+    Los criterios de parada se consultan una vez por token generado, con la
+    secuencia entera hasta ese momento: de ahí sale el número de tokens -que el
+    streamer no puede dar- y también cuál fue el último, que es lo que dice si
+    la respuesta la cerró el modelo o el presupuesto.
     """
 
-    def __init__(self, usage: StreamUsage) -> None:
+    def __init__(self, usage: StreamUsage, eos_ids: set[int]) -> None:
         self.usage = usage
+        self.eos_ids = eos_ids
 
     def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> bool:
         self.usage.completion_tokens += 1
+        self.usage.ended_at_eos = ends_with_eos(input_ids, self.eos_ids)
+        return False
+
+
+def eos_token_ids(tokenizer: Any, model: Any) -> set[int]:
+    """Los identificadores con los que este modelo cierra una secuencia.
+
+    Los hay en el tokenizador y en la configuración de generación, y esta
+    última puede traer varios: un modelo de instrucciones suele terminar con su
+    propio token de fin de turno además del EOS del tokenizador.
+    """
+    ids: set[int] = set()
+
+    for source in (
+        getattr(tokenizer, "eos_token_id", None),
+        getattr(getattr(model, "generation_config", None), "eos_token_id", None),
+    ):
+        if isinstance(source, bool):
+            continue
+        if isinstance(source, int):
+            ids.add(source)
+        elif isinstance(source, (list, tuple)):
+            ids.update(int(item) for item in source if isinstance(item, int) and not isinstance(item, bool))
+
+    return ids
+
+
+def ends_with_eos(tokens: Any, eos_ids: set[int]) -> bool:
+    """Si el último token de una secuencia es uno de fin.
+
+    Acepta lo que `generate` maneja: un tensor de un lote, una fila suelta o
+    una lista. Cualquier cosa de la que no se pueda sacar un entero se lee como
+    "no terminó en EOS", que es lo conservador: dice `"length"` cuando además
+    se ha agotado el presupuesto, y `"stop"` cuando no.
+    """
+    if not eos_ids:
+        return False
+
+    row = tokens
+
+    try:
+        while True:
+            if len(row) == 0:
+                return False
+            first = row[0]
+            if not isinstance(first, (list, tuple)) and not hasattr(first, "__len__"):
+                break
+            row = row[0]
+
+        return int(row[-1]) in eos_ids
+    except (TypeError, ValueError, IndexError):
         return False
 
 
@@ -321,7 +389,9 @@ def stream_tokens(
                         repetition_penalty=repetition_penalty,
                     ),
                     streamer=streamer,
-                    stopping_criteria=StoppingCriteriaList([_CountGeneratedTokens(counted), StopWhenSet(stop)]),
+                    stopping_criteria=StoppingCriteriaList(
+                        [_CountGeneratedTokens(counted, eos_token_ids(tokenizer, model)), StopWhenSet(stop)]
+                    ),
                 )
         except BaseException as exc:  # se relanza en el hilo que consume
             failures.append(exc)
