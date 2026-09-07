@@ -27,6 +27,7 @@ import torch
 from rich.console import Console
 
 from src.chat import ContextBudgetExceeded, Message, encode_rendered
+from src.cli_args import not_negative_int, positive_int
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import DatasetRowError, to_prompt_completion
@@ -290,13 +291,46 @@ def metrics_path(adapter: str | None, output_dir: str, override: str | None) -> 
     return Path(output_dir) / "metrics.json"
 
 
+def overwrites(destination: Path, source: Path) -> bool:
+    """Si escribir en `destination` machacaría `source`.
+
+    `metrics.json` se escribe con `write_text`, que trunca lo que hubiera:
+    `--output` apuntando al fichero de evaluación no daba ningún aviso, se
+    llevaba por delante el conjunto de datos y encima lo hacía al final, con la
+    evaluación ya pagada. Comparar las cadenas no basta - `data/eval.jsonl` y
+    `./data/eval.jsonl` son la misma ruta, y un enlace simbólico es el mismo
+    fichero con otro nombre-, así que se resuelven las dos, y cuando el destino
+    ya existe lo decide el propio sistema de ficheros, que también ve los
+    enlaces duros.
+    """
+    try:
+        if destination.exists():
+            return destination.samefile(source)
+        return destination.resolve() == source.resolve()
+    except OSError:
+        # Un destino irresoluble no es el fichero de entrada; lo que le pase se
+        # verá al escribirlo, que es donde ese error se puede explicar.
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evalúa un adaptador entrenado: pérdida y perplejidad.")
     parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
     parser.add_argument("--eval-file", default=None, help="JSONL de evaluación; por defecto dataset.eval_file.")
     parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el modelo base.")
-    parser.add_argument("--max-samples", type=int, default=None, help="Evalúa sólo los N primeros ejemplos.")
-    parser.add_argument("--samples", type=int, default=0, help="Genera respuestas para los N primeros ejemplos.")
+    # Los dos son cuentas de ejemplos, y los dos acababan en una rebanada:
+    # `--max-samples 0` es falso, así que no recortaba nada y evaluaba el
+    # fichero entero en silencio; `--max-samples -3` recortaba *los tres
+    # últimos*; `--samples -1` generaba para todos menos el último. Ninguna de
+    # las tres es la lectura de quien lo escribe, y las tres se veían -si es
+    # que se veían- después de cargar el modelo.
+    parser.add_argument("--max-samples", type=positive_int, default=None, help="Evalúa sólo los N primeros ejemplos.")
+    parser.add_argument(
+        "--samples",
+        type=not_negative_int,
+        default=0,
+        help="Genera respuestas para los N primeros ejemplos.",
+    )
     parser.add_argument("--output", default=None, help="Dónde escribir metrics.json.")
     parser.add_argument("--no-4bit", action="store_true")
     parser.add_argument("--json", action="store_true", help="Imprime el informe en JSON.")
@@ -320,14 +354,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No existe el fichero de evaluación: {eval_path}", file=sys.stderr)
         return 2
 
+    adapter = args.adapter_dir or config.training.final_adapter_dir
+    destination = metrics_path(adapter, config.training.output_dir, args.output)
+
+    # Antes de leer nada: el informe se escribe con `write_text`, que trunca, y
+    # `--output data/eval.jsonl` borraba el fichero de evaluación al terminar
+    # -después de haber pagado la carga del modelo y la evaluación entera-.
+    # Se compara la ruta resuelta, no la escrita, porque `./data/eval.jsonl` y
+    # un enlace simbólico al mismo fichero son la misma verdad para el disco y
+    # dos cadenas distintas aquí.
+    if overwrites(destination, eval_path):
+        print(
+            f"El informe se escribiría sobre el propio fichero de evaluación ({eval_path}): "
+            "elige otra ruta con --output.",
+            file=sys.stderr,
+        )
+        return 2
+
     examples, skipped = load_examples(eval_path, system_prompt=config.dataset.system_prompt)
-    if args.max_samples:
+    if args.max_samples is not None:
         examples = examples[: args.max_samples]
     if not examples:
         print(f"No hay ejemplos que evaluar en {eval_path}.", file=sys.stderr)
         return 2
 
-    adapter = args.adapter_dir or config.training.final_adapter_dir
     model, tokenizer = load_model_for_inference(
         base_model_id=config.model.base_model_id,
         adapter_dir_or_repo=adapter,
@@ -355,7 +405,6 @@ def main(argv: list[str] | None = None) -> int:
         **result.to_dict(),
     }
 
-    destination = metrics_path(adapter, config.training.output_dir, args.output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 

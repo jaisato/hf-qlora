@@ -42,6 +42,7 @@ from src.chat import (
     resolve_context_limit,
     validate_conversation_roles,
 )
+from src.cli_args import not_negative_int, positive_int
 from src.config import load_train_config
 from src.config_schema import ConfigError
 from src.data_utils import UnknownFormat
@@ -349,39 +350,6 @@ def _still_the_same_row(record: dict[str, Any], identifier: str, sources: Mappin
     return record.get(SOURCE) == sources[identifier]
 
 
-def _not_negative(value: str) -> int:
-    """Un entero que no puede ser negativo, para `--limit`.
-
-    Sin esto `--limit -2` era una rebanada desde el final: `pending[:-2]`
-    genera *todo menos las dos últimas*, que no es lo que pide nadie que
-    escribe un número negativo. Argparse lo rechaza aquí con su mensaje de uso
-    en vez de dejarlo llegar a la GPU.
-    """
-    number = int(value)
-
-    if number < 0:
-        raise argparse.ArgumentTypeError(f"no puede ser negativo: {value}")
-
-    return number
-
-
-def _positive(value: str) -> int:
-    """Un entero mayor que cero, para `--max-new-tokens`.
-
-    Se resolvía con `args.max_new_tokens or config...`, y `0 or x` es `x`: pedir
-    cero tokens nuevos daba en silencio el presupuesto de la configuración y
-    respuestas enteras. Un negativo sí llegaba a `generate`, que aborta el lote
-    -después de cargar el modelo- en vez de contestar fila a fila. Ninguno de
-    los dos es lo que quería quien lo escribió, y los dos se ven aquí.
-    """
-    number = int(value)
-
-    if number <= 0:
-        raise argparse.ArgumentTypeError(f"tiene que ser mayor que cero: {value}")
-
-    return number
-
-
 def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
     for start in range(0, len(items), size):
         yield items[start : start + size]
@@ -595,11 +563,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", required=True, help="JSONL con prompt/instruction/messages por línea.")
     parser.add_argument("--output", required=True, help="JSONL de salida; si existe, se continúa.")
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--max-new-tokens", type=_positive, default=None)
+    parser.add_argument("--max-new-tokens", type=positive_int, default=None)
     parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el base.")
     parser.add_argument(
         "--limit",
-        type=_not_negative,
+        type=not_negative_int,
         default=None,
         help="Procesa como mucho N peticiones pendientes; 0 no procesa ninguna.",
     )

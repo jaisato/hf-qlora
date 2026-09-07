@@ -403,3 +403,89 @@ class TestCommand:
 
         assert json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))["skipped_unreadable"] == 1
         assert "descartados" in capsys.readouterr().out
+
+
+class TestTheReportNeverEatsTheDataset:
+    """`--output` apuntando al fichero de evaluación lo borraba.
+
+    El informe se escribe con `write_text`, que trunca, y se escribía al final:
+    el conjunto de datos desaparecía después de haber pagado la carga del
+    modelo y la evaluación entera, sin un aviso previo ni una copia.
+    """
+
+    def test_an_output_that_is_the_eval_file_is_refused(self, evaluate_module, tmp_path, capsys):
+        evaluation = write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+
+        code = evaluate_module.main(["--config", str(config), "--output", str(evaluation)])
+
+        assert code == 2
+        assert "se escribiría sobre el propio fichero de evaluación" in capsys.readouterr().err
+        assert json.loads(evaluation.read_text(encoding="utf-8").splitlines()[0]) == ROWS[0]
+
+    def test_the_same_file_by_another_route_is_refused_too(self, evaluate_module, tmp_path, capsys):
+        """La ruta escrita no es el fichero: `./x` y un enlace a `x` son `x`."""
+        evaluation = write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+        link = tmp_path / "enlace.jsonl"
+        link.symlink_to(evaluation)
+
+        assert evaluate_module.main(["--config", str(config), "--output", str(link)]) == 2
+        assert "se escribiría sobre el propio fichero de evaluación" in capsys.readouterr().err
+
+        assert evaluate_module.main(["--config", str(config), "--output", f"{tmp_path}/./eval.jsonl"]) == 2
+        assert "se escribiría sobre el propio fichero de evaluación" in capsys.readouterr().err
+        assert json.loads(evaluation.read_text(encoding="utf-8").splitlines()[0]) == ROWS[0]
+
+    def test_another_file_in_the_same_folder_is_written(self, evaluate_module, tmp_path):
+        """Y no se estorba a quien deja el informe al lado de los datos."""
+        evaluation = write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+
+        assert evaluate_module.main(["--config", str(config), "--output", str(tmp_path / "metrics.json")]) == 0
+
+        assert (tmp_path / "metrics.json").is_file()
+        assert evaluation.read_text(encoding="utf-8").count("\n") == 2
+
+
+class TestSampleCountsAreValidatedBeforeTheModelLoads:
+    """Dos cuentas de ejemplos que acababan en una rebanada de Python.
+
+    `--max-samples 0` es falso, así que no recortaba nada y evaluaba el fichero
+    entero en silencio; los negativos recortaban *por el final*. Argparse los
+    rechaza ahora con su código 2 antes de cargar el modelo.
+    """
+
+    @pytest.mark.parametrize(
+        ("argument", "message"),
+        [("--max-samples", "mayor que cero"), ("--samples", "no puede ser negativo")],
+    )
+    def test_a_negative_count_is_refused(self, evaluate_module, tmp_path, capsys, argument, message):
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+
+        with pytest.raises(SystemExit) as exit_code:
+            evaluate_module.main(["--config", str(config), argument, "-1"])
+
+        assert exit_code.value.code == 2
+        assert message in capsys.readouterr().err
+
+    def test_zero_examples_to_evaluate_is_refused(self, evaluate_module, tmp_path, capsys):
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+
+        with pytest.raises(SystemExit) as exit_code:
+            evaluate_module.main(["--config", str(config), "--max-samples", "0"])
+
+        assert exit_code.value.code == 2
+        assert "mayor que cero" in capsys.readouterr().err
+
+    def test_zero_generations_is_still_the_default(self, evaluate_module, tmp_path):
+        """`--samples 0` sí es una petición legítima: mide y no genera nada."""
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+
+        code = evaluate_module.main(["--config", str(config), "--samples", "0", "--output", str(tmp_path / "m.json")])
+
+        assert code == 0
+        assert json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))["samples"] == []

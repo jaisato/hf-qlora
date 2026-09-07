@@ -393,7 +393,9 @@ primeras respuestas junto a su referencia, para leerlas.
 
 El informe se escribe en `metrics.json` **junto al adaptador** (o en
 `training.output_dir` si el adaptador es un repo del Hub; `--output` lo
-cambia), y `--json` lo saca también por pantalla. Los ejemplos que no caben en
+cambia, salvo que apunte al propio fichero de evaluación: se escribe
+truncando, así que eso lo borraría, y se rechaza antes de cargar el modelo).
+`--json` lo saca también por pantalla. Los ejemplos que no caben en
 `training.max_length` se descartan y se cuentan aparte: mezclarlos truncados
 con los enteros haría la cifra incomparable entre datasets.
 
