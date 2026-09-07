@@ -38,15 +38,53 @@ class TestResolveAdapter:
         with pytest.raises(FileNotFoundError, match="No existe"):
             _merge().resolve_adapter(str(tmp_path / "out" / "nope"))
 
-    def test_two_segment_path_under_an_existing_folder_is_a_path_not_a_repo(self, ml_stubs, tmp_path, monkeypatch):
+    def test_two_segment_path_under_an_existing_folder_is_ambiguous(self, ml_stubs, tmp_path, monkeypatch):
+        """Las dos lecturas siguen en pie, y sólo quien lo escribió sabe cuál era.
+
+        Una carpeta que falta bajo un directorio que sí está -un
+        `outputs/final_adaptr` mal escrito- o un repo del Hub cuyo espacio de
+        nombres coincide con un directorio de aquí. El error dice cómo zanjarlo
+        en cualquiera de los dos sentidos.
+        """
         monkeypatch.chdir(tmp_path)
         (tmp_path / "outputs").mkdir()
-        with pytest.raises(FileNotFoundError, match="No existe"):
+
+        with pytest.raises(FileNotFoundError) as refused:
             _merge().resolve_adapter("outputs/final_adapter")
+
+        assert "./outputs/final_adapter" in str(refused.value)
+        assert "hf://outputs/final_adapter" in str(refused.value)
 
     def test_hub_repo_id(self, ml_stubs, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         assert _merge().resolve_adapter("usuario/adaptador-qlora") == "usuario/adaptador-qlora"
+
+    def test_a_hub_repo_is_usable_even_beside_a_folder_of_the_same_name(self, ml_stubs, tmp_path, monkeypatch):
+        """`hf://` dice "esto es del Hub" y no se mira el disco.
+
+        Sin esa forma, un `org/` local -por casualidad, en el directorio desde
+        el que se ejecuta- hacía inutilizable el `org/modelo` que la ayuda del
+        comando documenta: se rechazaba como carpeta que falta y no había manera
+        de decir que se quería el repo.
+        """
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "usuario").mkdir()
+
+        assert _merge().resolve_adapter("hf://usuario/adaptador-qlora") == "usuario/adaptador-qlora"
+
+    def test_the_hub_prefix_still_has_to_name_a_repo(self, ml_stubs, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        with pytest.raises(ValueError, match="no nombra un repo del Hub"):
+            _merge().resolve_adapter("hf://usuario/modelo/extra")
+
+    def test_a_relative_folder_is_never_read_as_a_repo(self, ml_stubs, tmp_path, monkeypatch):
+        """La otra mitad de la salida: `./` dice "esto es una carpeta"."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "usuario").mkdir()
+
+        with pytest.raises(FileNotFoundError, match="No existe la carpeta del adaptador"):
+            _merge().resolve_adapter("./usuario/adaptador-qlora")
 
 
 class TestResolveDeviceMap:

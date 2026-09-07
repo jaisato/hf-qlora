@@ -429,6 +429,12 @@ Opciones: `--adapter-dir` (carpeta local o repo del Hub; por defecto
 (por defecto `2GB`). El resultado incluye el tokenizador y una model card
 (`model_card_merged_template.md`).
 
+`outputs/final_adapter` y `usuario/modelo` tienen la misma forma, así que si la
+carpeta no está pero su primer tramo sí -un `outputs/` con el nombre mal
+escrito, o un `usuario/` que por casualidad existe aquí-, el comando se para y
+pregunta en vez de elegir: `./usuario/modelo` es la carpeta y
+`hf://usuario/modelo` es el repo del Hub.
+
 En 1.5B debería caber en 8 GB. En 3B puede requerir `--device-map cpu` (se fusiona en RAM).
 
 ## Tu propio dataset
