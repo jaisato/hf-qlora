@@ -608,6 +608,32 @@ class TestCommand:
         assert ml_stubs.model.generate_calls == [], "ni siquiera se llegó a generar"
         assert not output.exists() or read_jsonl(output) == []
 
+    def test_a_generation_budget_of_zero_or_less_is_refused(self, batch_infer, tmp_path):
+        """`args.max_new_tokens or config...` read a zero as "not given".
+
+        So `--max-new-tokens 0` quietly got the configured budget and generated
+        whole answers, and a negative one reached `generate`, which aborts the
+        batch - after the model is loaded - instead of answering row by row.
+        """
+        config = write_config(tmp_path)
+
+        for budget in ("0", "-1"):
+            with pytest.raises(SystemExit) as exit_code:
+                batch_infer.main(
+                    [
+                        "--config",
+                        str(config),
+                        "--input",
+                        str(tmp_path / "in.jsonl"),
+                        "--output",
+                        str(tmp_path / "out.jsonl"),
+                        "--max-new-tokens",
+                        budget,
+                    ]
+                )
+
+            assert exit_code.value.code == 2, budget
+
     def test_a_negative_limit_is_refused(self, batch_infer, tmp_path):
         """Y no una rebanada desde el final: `pending[:-2]` es todo menos dos."""
         config = write_config(tmp_path)

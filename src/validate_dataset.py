@@ -97,7 +97,16 @@ class FileReport:
 
     @property
     def ok(self) -> bool:
-        return self.problem_count == 0
+        """Whether this file can be trained on.
+
+        Which takes usable rows, not just the absence of problems. An empty
+        file - or one holding nothing but blank lines - has no rows and no
+        problems either, so it was reported as valid and the command exited 0
+        saying the dataset could be trained; `load_dataset` then handed
+        `SFTTrainer` zero examples, which is where the operator found out. This
+        preflight exists to find that out here.
+        """
+        return self.rows > 0 and self.problem_count == 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -359,7 +368,9 @@ def _print_report(report: FileReport, max_errors: int) -> None:
         shown = ", ".join(str(group["lines"]) for group in report.duplicates[:5])
         print(f"  duplicados: {report.duplicate_rows} filas repetidas (líneas {shown}…)")
 
-    if report.problem_count:
+    if report.rows == 0:
+        print("  ERRORES: el fichero no tiene ninguna fila: no hay nada que entrenar")
+    elif report.problem_count:
         kinds = Counter(problem.kind for problem in report.problems)
         print(f"  ERRORES: {report.problem_count} ({', '.join(f'{k}: {v}' for k, v in kinds.most_common())})")
         for problem in report.problems:

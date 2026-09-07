@@ -364,8 +364,9 @@ declaró la fila, para poder casar cada salida con su entrada.
   reintenta lo que falló. El código de salida es 1 si hubo algún error.
 - El progreso va a **stderr**, así que `stdout` queda libre.
 - `--limit N` procesa sólo N pendientes (útil para probar; `0` no procesa
-  ninguna y un negativo se rechaza), `--adapter-dir` sirve otro adaptador y
-  `--quiet` calla el progreso.
+  ninguna y un negativo se rechaza), `--max-new-tokens N` sustituye el
+  presupuesto de la configuración y tiene que ser mayor que cero,
+  `--adapter-dir` sirve otro adaptador y `--quiet` calla el progreso.
 - `dataset.system_prompt` se aplica también aquí, a la fila que no traiga un
   turno `system` propio: es el mismo que antepone el entrenamiento, y generar
   sin él es generar con una plantilla distinta de aquella con la que el modelo
@@ -500,6 +501,9 @@ Recorre cada fila con la misma función que el entrenamiento
 
 Sale con código **1** si encuentra errores y **2** si no puede ni ejecutarse
 (fichero o configuración que no existen), así que sirve de puerta en un script.
+Un fichero sin ninguna fila -vacío, o con sólo líneas en blanco- cuenta como
+error: no hay nada que entrenar, y sin esto salía válido y `SFTTrainer` recibía
+cero ejemplos.
 `--max-errors N` limita cuántos se detallan (el recuento sigue completo) y
 `--json` da el informe entero para procesarlo.
 

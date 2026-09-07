@@ -320,15 +320,32 @@ class TestValidateFile:
 
         assert [p.kind for p in report.problems] == [KIND_OTHER]
 
-    def test_empty_file(self, tmp_path, capsys):
+    def test_an_empty_file_is_not_a_dataset(self, tmp_path):
+        """Sin filas no hay nada que entrenar, y no había ningún problema que contar.
+
+        `ok` era "cero problemas", así que un fichero vacío -o con sólo líneas
+        en blanco- salía válido y la orden terminaba con 0 diciendo que el
+        dataset se puede entrenar. `load_dataset` le daba luego cero ejemplos a
+        `SFTTrainer`, que es donde se enteraba quien lo lanzó; esta comprobación
+        existe justamente para enterarse antes.
+        """
         path = tmp_path / "train.jsonl"
         path.write_text("", encoding="utf-8")
 
         report = validate_file(path)
 
-        assert report.ok
+        assert not report.ok
         assert report.rows == 0
         assert report.lengths == {"unit": "caracteres", "counted": 0}
+
+    def test_a_file_of_blank_lines_is_not_a_dataset_either(self, tmp_path):
+        path = tmp_path / "train.jsonl"
+        path.write_text("\n   \n\n", encoding="utf-8")
+
+        report = validate_file(path)
+
+        assert not report.ok
+        assert report.rows == 0
 
     def test_length_limit_is_not_compared_against_characters(self, tmp_path):
         """`training.max_length` está en tokens: sin tokenizador no se compara."""

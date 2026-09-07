@@ -365,6 +365,23 @@ def _not_negative(value: str) -> int:
     return number
 
 
+def _positive(value: str) -> int:
+    """Un entero mayor que cero, para `--max-new-tokens`.
+
+    Se resolvía con `args.max_new_tokens or config...`, y `0 or x` es `x`: pedir
+    cero tokens nuevos daba en silencio el presupuesto de la configuración y
+    respuestas enteras. Un negativo sí llegaba a `generate`, que aborta el lote
+    -después de cargar el modelo- en vez de contestar fila a fila. Ninguno de
+    los dos es lo que quería quien lo escribió, y los dos se ven aquí.
+    """
+    number = int(value)
+
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"tiene que ser mayor que cero: {value}")
+
+    return number
+
+
 def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
     for start in range(0, len(items), size):
         yield items[start : start + size]
@@ -578,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", required=True, help="JSONL con prompt/instruction/messages por línea.")
     parser.add_argument("--output", required=True, help="JSONL de salida; si existe, se continúa.")
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--max-new-tokens", type=int, default=None)
+    parser.add_argument("--max-new-tokens", type=_positive, default=None)
     parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el base.")
     parser.add_argument(
         "--limit",
@@ -658,7 +675,7 @@ def main(argv: list[str] | None = None) -> int:
         pending,
         output_path,
         batch_size=args.batch_size,
-        max_new_tokens=args.max_new_tokens or config.generation.max_new_tokens,
+        max_new_tokens=args.max_new_tokens if args.max_new_tokens is not None else config.generation.max_new_tokens,
         temperature=config.generation.temperature,
         top_p=config.generation.top_p,
         repetition_penalty=config.generation.repetition_penalty,
