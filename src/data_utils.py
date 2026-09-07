@@ -120,6 +120,21 @@ def split_messages_to_prompt_completion(
     prompt = messages[:last_assistant_idx]
     completion = [messages[last_assistant_idx]]
     _require_user_turn(prompt)
+
+    # The whole conversation, before the tail is dropped. What comes after the
+    # last assistant turn never reached a check: the prompt stops before that
+    # turn and the completion is that turn alone, so anything past it was
+    # thrown away in silence. A conversation ending `assistant, user, user` or
+    # `assistant, system` is a broken export, and it passed as a well-formed
+    # row with a shorter conversation - the operator got no line number, and
+    # `validate_dataset` reported a clean file.
+    #
+    # A single unanswered `user` at the end is not that: it is a question with
+    # no answer to learn from, which is the ordinary shape of a chat log cut at
+    # the moment it was saved, and dropping it is the right thing to do. Which
+    # is exactly what "alternates, and may end on either role" says.
+    validate_conversation_roles(messages, must_end_with_user=False)
+
     prompt = _prepend_system(prompt, system_prompt)
     return {"prompt": prompt, "completion": completion}
 

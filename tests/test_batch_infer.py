@@ -363,6 +363,31 @@ class TestGenerateBatch:
         # La fila corta lleva relleno delante, no detrás.
         assert input_ids[0][0] == tokenizer.pad_token_id
 
+    def test_the_repetition_penalty_is_applied_over_the_real_tokens(self, batch_infer):
+        """Y no a través de la configuración, que cuenta también el relleno.
+
+        Un tokenizador sin token de relleno propio -Llama 2, Mistral- rellena
+        con el EOS, así que la penalización de transformers le bajaba a la fila
+        más corta del lote la probabilidad de terminar, en proporción a lo corta
+        que fuese. La respuesta corta salía cortada por `max_new_tokens` y la
+        misma petición, generada sola, terminaba donde debía.
+        """
+        model, tokenizer = FakeModel(new_tokens=[5]), FakeTokenizer()
+        tokenizer.padding_side = "left"
+        requests = [
+            batch_infer.row_to_request({"prompt": "corto"}, line=1),
+            batch_infer.row_to_request({"prompt": "un prompt bastante más largo"}, line=2),
+        ]
+
+        batch_infer.generate_batch(model, tokenizer, requests, repetition_penalty=1.2)
+
+        call = model.generate_calls[0]
+        assert call["repetition_penalty"] == 1.0, "transformers no monta la suya"
+        (processor,) = call["logits_processor"]
+        assert isinstance(processor, batch_infer.RepetitionPenaltyOverRealTokens)
+        assert processor.penalty == 1.2
+        assert processor.prompt_mask is call["attention_mask"], "la máscara del lote, que es la que dice qué es relleno"
+
     def test_the_system_prompt_is_rendered_once_per_row(self, batch_infer):
         model, tokenizer = FakeModel(), FakeTokenizer()
         request = batch_infer.row_to_request(

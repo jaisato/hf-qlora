@@ -47,7 +47,7 @@ class InvalidConversation(ValueError):
     """
 
 
-def validate_conversation_roles(messages: list[Message]) -> None:
+def validate_conversation_roles(messages: list[Message], *, must_end_with_user: bool = True) -> None:
     """Exige la forma `[system?] user (assistant user)* ` que espera `/generate`.
 
     - Como mucho un mensaje `system`, y sólo al principio.
@@ -55,6 +55,12 @@ def validate_conversation_roles(messages: list[Message]) -> None:
     - El último es de `user`: el modelo genera la respuesta a ese turno. Una
       conversación acabada en `assistant` pediría al modelo que se contestara a
       sí mismo, que nunca es lo que quiere quien llama.
+
+    `must_end_with_user=False` deja fuera esa última regla y comprueba sólo la
+    alternancia. Es lo que necesita una conversación *completa* del dataset, que
+    termina precisamente en el turno `assistant` que se aprende a generar: la
+    forma es la misma por dentro, y quien la comprueba tiene que ser el mismo
+    código, o las dos reglas acaban divergiendo.
 
     Raises:
         InvalidConversation: con un mensaje que dice qué posición falla.
@@ -82,7 +88,7 @@ def validate_conversation_roles(messages: list[Message]) -> None:
                 f"el mensaje {position} es {role!r} y se esperaba {expected!r}"
             )
 
-    if turns[-1].get("role") != "user":
+    if must_end_with_user and turns[-1].get("role") != "user":
         raise InvalidConversation(
             "la conversación debe terminar con un mensaje user: el modelo genera la respuesta a ese turno"
         )

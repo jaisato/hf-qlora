@@ -331,6 +331,48 @@ class TestRejectedRows:
         with pytest.raises(ValueError, match="assistant"):
             split_messages_to_prompt_completion([{"role": "user", "content": "Hola"}])
 
+    @pytest.mark.parametrize(
+        ("tail", "why"),
+        [
+            ([{"role": "user", "content": "y otra"}, {"role": "user", "content": "y otra más"}], "dos user seguidos"),
+            ([{"role": "system", "content": "S"}], "un system a mitad de conversación"),
+        ],
+        ids=["two user turns", "a system turn at the end"],
+    )
+    def test_a_broken_tail_is_reported_rather_than_dropped(self, tail, why):
+        """Lo que va después del último turno assistant también es la fila.
+
+        El prompt acaba antes de ese turno y la completion es ese turno solo,
+        así que la cola no la miraba nadie: una conversación exportada mal
+        pasaba como una fila buena y más corta, sin número de línea y con
+        `validate_dataset` diciendo que el fichero está limpio.
+        """
+        messages = [
+            {"role": "user", "content": "Hola"},
+            {"role": "assistant", "content": "Hey"},
+            *tail,
+        ]
+
+        with pytest.raises(InvalidConversation):
+            split_messages_to_prompt_completion(messages)
+
+    def test_one_unanswered_question_at_the_end_is_still_a_good_row(self):
+        """Y no toda cola es un error: la pregunta sin respuesta se deja fuera.
+
+        Es la forma normal de un registro de chat cortado en el momento en que
+        se guardó, y no hay nada que aprender de un turno sin respuesta.
+        """
+        messages = [
+            {"role": "user", "content": "Hola"},
+            {"role": "assistant", "content": "Hey"},
+            {"role": "user", "content": "¿sigues ahí?"},
+        ]
+
+        out = split_messages_to_prompt_completion(messages)
+
+        assert out["prompt"] == [{"role": "user", "content": "Hola"}]
+        assert out["completion"] == [{"role": "assistant", "content": "Hey"}]
+
     def test_empty_messages(self):
         with pytest.raises(ValueError):
             split_messages_to_prompt_completion([])

@@ -12,6 +12,12 @@ relleno a la derecha ese último token es de relleno para todas las filas menos
 la más larga, y esas respuestas salen basura. `load_model_for_inference` ya
 devuelve el tokenizador con `padding_side="left"`, y aquí se vuelve a fijar
 porque de ello depende también el corte del prompt en la salida.
+
+Y una consecuencia de ese relleno: la penalización por repetición se aplica con
+`RepetitionPenaltyOverRealTokens`, que sólo mira los tokens reales de cada fila.
+La de transformers castiga todo lo que haya en `input_ids`, y el relleno de un
+tokenizador sin token propio es el EOS, así que penalizaba justamente el token
+con el que la fila más corta del lote tenía que terminar.
 """
 
 from __future__ import annotations
@@ -337,6 +343,78 @@ def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
         yield items[start : start + size]
 
 
+class RepetitionPenaltyOverRealTokens:
+    """La penalización por repetición, aplicada sólo a los tokens que hay.
+
+    La de transformers castiga todo id que aparezca en `input_ids`, y el relleno
+    está ahí dentro. Un tokenizador sin token de relleno propio -Llama 2,
+    Mistral y casi cualquiera sin uno reservado- usa el de fin de secuencia, así
+    que rellenar por la izquierda le pone al modelo un EOS delante por cada
+    posición que le falta a esa fila para llegar a la más larga del lote... y
+    entonces la penalización baja la probabilidad de EOS *en proporción a lo
+    corta que sea la petición*. La respuesta más corta del lote es la que menos
+    puede terminar: sigue hasta agotar `max_new_tokens` y sale cortada, y la
+    misma petición generada sola termina donde debía. Un lote deja así de ser
+    una forma de ir más rápido y pasa a cambiar lo que se genera.
+
+    Los procesadores de logits no reciben la máscara de atención, así que este
+    se queda con la del prompt y sólo penaliza las posiciones que valen 1 -más
+    todo lo generado después, que siempre es real-. Sin relleno hace exactamente
+    lo mismo que el de transformers, y `scores` llega con la forma (lote,
+    vocabulario) porque `generate_batch` genera por el camino normal.
+
+    La alternativa era darle al tokenizador un token de relleno distinto del
+    EOS, y no sirve de regla general: no todos tienen uno de sobra, y el que se
+    invente hay que añadirlo al vocabulario y redimensionar los embeddings del
+    modelo, que es mucho pedir por un lote. Esto no toca ni vocabulario ni pesos.
+
+    No hereda de `transformers.LogitsProcessor` a propósito: `generate` sólo
+    pide un invocable de dos argumentos, y así este módulo no importa
+    transformers para tipar una clase.
+    """
+
+    def __init__(self, penalty: float, prompt_mask: Any) -> None:
+        self.penalty = penalty
+        self.prompt_mask = prompt_mask
+
+    def __call__(self, input_ids: Any, scores: Any) -> Any:
+        mask = self._mask_for(input_ids, scores)
+
+        # `amax` sobre los duplicados: un id que aparezca aunque sea una vez en
+        # una posición real cuenta como visto. Un `scatter_` normal se queda con
+        # cualquiera de los valores repetidos, y el de una posición de relleno
+        # habría borrado el de la real.
+        seen = torch.zeros_like(scores)
+        seen.scatter_reduce_(1, input_ids, mask.to(scores.dtype), reduce="amax", include_self=True)
+
+        # La misma cuenta que hace transformers: dividir si el logit es positivo
+        # y multiplicar si es negativo, para que la penalización lo acerque a
+        # cero por los dos lados.
+        penalised = torch.where(scores < 0, scores * self.penalty, scores / self.penalty)
+
+        return torch.where(seen > 0, penalised, scores)
+
+    def _mask_for(self, input_ids: Any, scores: Any) -> Any:
+        """La máscara del prompt, estirada hasta lo que ya lleva generado."""
+        mask = self.prompt_mask.to(input_ids.device)
+
+        if mask.shape[0] != input_ids.shape[0]:
+            # Búsqueda por haces u otra expansión del lote: sin saber qué fila
+            # es cuál, penalizar de más es lo que hacía transformers, y es
+            # preferible a penalizar la fila equivocada.
+            return torch.ones_like(input_ids, dtype=scores.dtype)
+
+        generated = input_ids.shape[-1] - mask.shape[-1]
+
+        if generated <= 0:
+            return mask
+
+        return torch.cat(
+            [mask, torch.ones((input_ids.shape[0], generated), dtype=mask.dtype, device=input_ids.device)],
+            dim=-1,
+        )
+
+
 def generate_batch(
     model: Any,
     tokenizer: Any,
@@ -364,17 +442,25 @@ def generate_batch(
 
     device = next(model.parameters()).device
     inputs = {key: value.to(device) for key, value in encoded.items()}
+
+    kwargs = sampling_kwargs(
+        tokenizer,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        repetition_penalty=repetition_penalty,
+    )
+    # La penalización se aplica aquí, sobre los tokens reales de cada fila, y no
+    # a través de la configuración de generación: la de transformers cuenta
+    # también el relleno, que con un tokenizador sin token propio es EOS, de
+    # modo que la fila más corta del lote es a la que más le cuesta terminar.
+    # 1.0 es como transformers dice "sin penalización", así que no monta la
+    # suya.
+    kwargs["repetition_penalty"] = 1.0
+    kwargs["logits_processor"] = [RepetitionPenaltyOverRealTokens(repetition_penalty, inputs["attention_mask"])]
+
     with torch.inference_mode():
-        outputs = model.generate(
-            **inputs,
-            **sampling_kwargs(
-                tokenizer,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                repetition_penalty=repetition_penalty,
-            ),
-        )
+        outputs = model.generate(**inputs, **kwargs)
 
     return [str(tokenizer.decode(row[prompt_width:], skip_special_tokens=True)).strip() for row in outputs]
 

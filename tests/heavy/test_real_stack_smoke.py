@@ -225,6 +225,61 @@ class TestBatchInference:
         assert {row["id"] for row in rows} == {"corto", "largo"}
         assert all("output" in row for row in rows)
 
+    def test_the_penalty_leaves_a_token_that_is_only_padding_alone(self):
+        """La cuenta con tensores de verdad, que es donde vive el fallo.
+
+        La penalización de transformers castiga todo id que aparezca en
+        `input_ids`, relleno incluido; y un tokenizador sin token de relleno
+        propio rellena con el EOS. La fila corta del lote llevaba entonces N
+        copias de EOS delante y su probabilidad de terminar bajaba en proporción
+        a lo corta que fuese: salía cortada por `max_new_tokens` mientras la
+        misma petición, generada sola, terminaba donde debía.
+        """
+        from src.batch_infer import RepetitionPenaltyOverRealTokens
+
+        pad, real, unseen = 0, 1, 2
+        # Fila corta con dos posiciones de relleno; fila larga sin ninguna.
+        input_ids = torch.tensor([[pad, pad, real], [real, real, real]])
+        mask = torch.tensor([[0, 0, 1], [1, 1, 1]])
+        scores = torch.tensor([[2.0, 2.0, 2.0], [2.0, 2.0, 2.0]])
+
+        penalised = RepetitionPenaltyOverRealTokens(2.0, mask)(input_ids, scores)
+
+        assert penalised[0][pad].item() == 2.0, "sólo estaba de relleno"
+        assert penalised[0][real].item() == 1.0
+        assert penalised[0][unseen].item() == 2.0
+        assert penalised[1][real].item() == 1.0
+
+    def test_it_matches_transformers_when_there_is_no_padding(self):
+        """Sin relleno hace exactamente lo que hace la de transformers."""
+        from src.batch_infer import RepetitionPenaltyOverRealTokens
+
+        input_ids = torch.tensor([[1, 1, 3]])
+        scores = torch.tensor([[0.5, -1.0, 2.0, 4.0]])
+
+        theirs = transformers.RepetitionPenaltyLogitsProcessor(penalty=1.5)(input_ids, scores.clone())
+        ours = RepetitionPenaltyOverRealTokens(1.5, torch.ones_like(input_ids))(input_ids, scores.clone())
+
+        assert torch.allclose(ours, theirs)
+
+    def test_generate_accepts_it_as_a_logits_processor(self, tiny_model_dir):
+        """Y `generate` lo toma tal cual: es un invocable de dos argumentos."""
+        from src.batch_infer import RepetitionPenaltyOverRealTokens
+
+        model, tokenizer = load_model_for_inference(str(tiny_model_dir), adapter_dir_or_repo=None, use_4bit=False)
+        encoded = tokenizer(["hola", "hola mundo adiós"], return_tensors="pt", padding=True, add_special_tokens=False)
+
+        outputs = model.generate(
+            **encoded,
+            max_new_tokens=2,
+            do_sample=False,
+            pad_token_id=tokenizer.eos_token_id,
+            logits_processor=[RepetitionPenaltyOverRealTokens(1.2, encoded["attention_mask"])],
+        )
+
+        assert outputs.shape[0] == 2
+        assert outputs.shape[-1] == encoded["input_ids"].shape[-1] + 2
+
 
 class TestMergeAdapter:
     def test_merge_end_to_end_with_a_tiny_adapter(self, tiny_model_dir, tmp_path):
