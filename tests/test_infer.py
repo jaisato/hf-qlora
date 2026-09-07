@@ -7,7 +7,7 @@ import importlib
 import pytest
 
 from src.chat import ContextBudgetExceeded
-from tests.fakes import FakeModel, FakeTokenizer, write_config
+from tests.fakes import FakeModel, FakeTokenizer, TorchLikeTensor, write_config
 
 
 def _infer():
@@ -182,3 +182,43 @@ class TestMain:
         monkeypatch.setattr("builtins.input", fake_input)
         _infer().main(["--config", str(write_config(tmp_path))])
         assert "Asistente>" in capsys.readouterr().out
+
+
+class TestEndsWithEos:
+    """La detección de EOS, contra listas y contra tensores.
+
+    `FakeTensor` es una lista, así que indexar una fila devuelve un `int` y
+    cualquier "¿esto es una secuencia?" acierta. Un tensor de verdad no: una
+    fila indexada da un tensor de 0 dimensiones que *tiene* `__len__` y revienta
+    al llamarlo, y preguntarlo con `hasattr` hacía bajar un nivel de más y
+    devolver `False` siempre. La detección no funcionaba con el modelo real -ni
+    en 1-D ni en el 2-D del streaming- y estas pruebas eran las que decían que
+    sí.
+    """
+
+    def test_a_list_row_ending_in_eos(self, ml_stubs):
+        assert _infer().ends_with_eos([1, 2, 3], {3}) is True
+        assert _infer().ends_with_eos([1, 2, 3], {9}) is False
+
+    def test_a_batch_of_lists(self, ml_stubs):
+        assert _infer().ends_with_eos([[1, 2, 3]], {3}) is True
+
+    def test_a_one_dimensional_tensor(self, ml_stubs):
+        row = TorchLikeTensor([1, 2, 3])
+        assert _infer().ends_with_eos(row, {3}) is True
+        assert _infer().ends_with_eos(row, {2}) is False
+
+    def test_a_batched_tensor_as_the_streaming_criteria_receives_it(self, ml_stubs):
+        assert _infer().ends_with_eos(TorchLikeTensor([[1, 2, 3]]), {3}) is True
+        assert _infer().ends_with_eos(TorchLikeTensor([[1, 2, 3]]), {1}) is False
+
+    def test_anything_without_a_last_token_is_not_eos(self, ml_stubs):
+        infer = _infer()
+        assert infer.ends_with_eos([], {3}) is False
+        assert infer.ends_with_eos(TorchLikeTensor([]), {3}) is False
+        assert infer.ends_with_eos(TorchLikeTensor(3), {3}) is False, "un escalar no es una fila"
+        assert infer.ends_with_eos(None, {3}) is False
+        assert infer.ends_with_eos("abc", {3}) is False, "bajar por el primer elemento no termina solo"
+
+    def test_without_eos_ids_nothing_ends_at_eos(self, ml_stubs):
+        assert _infer().ends_with_eos(TorchLikeTensor([1, 2, 3]), set()) is False

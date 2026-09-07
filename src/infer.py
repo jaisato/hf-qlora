@@ -291,6 +291,25 @@ def eos_token_ids(tokenizer: Any, model: Any) -> set[int]:
     return ids
 
 
+# Lo más anidado que llega aquí es (lote, secuencia); tres deja sitio a un
+# nivel más y corta la bajada infinita por una cadena.
+_MAX_TOKEN_NESTING = 3
+
+
+def _length(value: Any) -> int | None:
+    """`len(value)` cuando la tiene de verdad, y `None` cuando es un escalar.
+
+    Un tensor de 0 dimensiones -lo que da indexar una fila de tokens- trae
+    `__len__`, porque es un método de la clase, y llamarlo lanza `TypeError`.
+    Así que `hasattr(x, "__len__")` dice que un escalar es una secuencia, y sólo
+    llamarlo lo distingue.
+    """
+    try:
+        return len(value)
+    except TypeError:
+        return None
+
+
 def ends_with_eos(tokens: Any, eos_ids: set[int]) -> bool:
     """Si el último token de una secuencia es uno de fin.
 
@@ -298,6 +317,15 @@ def ends_with_eos(tokens: Any, eos_ids: set[int]) -> bool:
     una lista. Cualquier cosa de la que no se pueda sacar un entero se lee como
     "no terminó en EOS", que es lo conservador: dice `"length"` cuando además
     se ha agotado el presupuesto, y `"stop"` cuando no.
+
+    Se baja por el primer elemento hasta la fila cuyos elementos ya son
+    escalares. Mirar si el primer elemento *tiene* `__len__` no vale: con
+    tensores de verdad decía que sí para un token suelto, así que se bajaba un
+    nivel de más, `len()` reventaba en el siguiente y todo terminaba en `False`
+    -tanto `new_tokens` (1-D) como el `input_ids` del streaming (2-D)-, de modo
+    que un EOS generado en la última posición permitida seguía contándose como
+    `"length"`. La profundidad va acotada porque bajar por el primer elemento no
+    termina solo: en una cadena, `s[0]` es otra cadena de longitud 1.
     """
     if not eos_ids:
         return False
@@ -305,15 +333,20 @@ def ends_with_eos(tokens: Any, eos_ids: set[int]) -> bool:
     row = tokens
 
     try:
-        while True:
-            if len(row) == 0:
+        for _ in range(_MAX_TOKEN_NESTING):
+            length = _length(row)
+
+            if length is None or length == 0:
+                # Un escalar no es una secuencia, y una vacía no tiene último.
                 return False
-            first = row[0]
-            if not isinstance(first, (list, tuple)) and not hasattr(first, "__len__"):
-                break
+
+            if _length(row[0]) is None:
+                # Sus elementos son tokens: ésta es la fila.
+                return int(row[-1]) in eos_ids
+
             row = row[0]
 
-        return int(row[-1]) in eos_ids
+        return False
     except (TypeError, ValueError, IndexError):
         return False
 

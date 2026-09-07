@@ -191,6 +191,48 @@ class TestReadingAndResuming:
         assert sorted(failure["id"] for failure in failures) == ["2", "2"]
         assert all("lo usan varias filas" in failure["error"] for failure in failures)
 
+    def test_a_malformed_row_repeating_a_good_ones_id_rejects_the_group_too(self, batch_infer, tmp_path):
+        """El id se resuelve antes que el cuerpo, y por eso.
+
+        Validando primero, la fila mal formada reventaba antes de llegar a la
+        comprobación de duplicados, así que el grupo nunca se marcaba: la buena
+        seguía aceptada y la mala escribía su error bajo el mismo id. La salida
+        traía los dos registros, y quien la lea quedándose con el último de cada
+        id -que es como se lee- veía el error en lugar de la respuesta que sí se
+        había generado.
+        """
+        path = tmp_path / "in.jsonl"
+        path.write_text(
+            '{"id": "repe", "prompt": "Uno"}\n{"id": "repe", "sin": "nada que generar"}\n',
+            encoding="utf-8",
+        )
+
+        requests, failures, _ = batch_infer.read_requests(path)
+
+        assert [request.id for request in requests] == []
+        assert sorted(failure["id"] for failure in failures) == ["repe", "repe"]
+        assert all("lo usan varias filas" in failure["error"] for failure in failures)
+        assert not any(failure[batch_infer.PERMANENT] for failure in failures), (
+            "se arregla editando la entrada, así que la reanudación siguiente vuelve a leerla"
+        )
+
+    def test_a_malformed_row_still_claims_its_id(self, batch_infer, tmp_path):
+        """Y en el orden contrario: una fila ilegible tampoco cede su id.
+
+        `done_ids` no distingue mejor las dos filas porque la primera sea la
+        ilegible: el id sigue nombrando dos cosas.
+        """
+        path = tmp_path / "in.jsonl"
+        path.write_text(
+            '{"id": "repe", "sin": "nada que generar"}\n{"id": "repe", "prompt": "Uno"}\n',
+            encoding="utf-8",
+        )
+
+        requests, failures, _ = batch_infer.read_requests(path)
+
+        assert [request.id for request in requests] == []
+        assert sorted(failure["id"] for failure in failures) == ["repe", "repe"]
+
     def test_a_duplicated_id_is_retried_once_the_input_is_corrected(self, batch_infer, tmp_path):
         """No es un error permanente: se arregla editando la entrada.
 

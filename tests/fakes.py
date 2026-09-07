@@ -624,3 +624,36 @@ def wait_for_health(client: Any, ready: Callable[[dict[str, Any]], bool], timeou
 
 def wait_until_loaded(client: Any, timeout: float = 10.0) -> dict[str, Any]:
     return wait_for_health(client, lambda body: bool(body["loaded"]), timeout=timeout)
+
+
+class TorchLikeTensor:
+    """Un tensor con la parte del contrato de torch que importa aquí.
+
+    `FakeTensor` es una lista, así que indexar una fila da un `int` de Python y
+    todo lo que mire "¿esto es una secuencia?" acierta por casualidad. Un
+    `torch.Tensor` no: indexar una fila da un tensor de 0 dimensiones, que trae
+    `__len__` -es un método de la clase- y lanza `TypeError` al llamarlo. Ésa es
+    justo la diferencia que dejaba sin efecto la detección de EOS contra el
+    modelo real mientras las pruebas pasaban.
+    """
+
+    def __init__(self, data: Any) -> None:
+        self.data = data
+
+    def _is_scalar(self) -> bool:
+        return not isinstance(self.data, list)
+
+    def __len__(self) -> int:
+        if self._is_scalar():
+            raise TypeError("len() of a 0-d tensor")
+        return len(self.data)
+
+    def __getitem__(self, index: Any) -> TorchLikeTensor:
+        if self._is_scalar():
+            raise IndexError("invalid index of a 0-dim tensor")
+        return TorchLikeTensor(self.data[index])
+
+    def __int__(self) -> int:
+        if not self._is_scalar():
+            raise TypeError("only one element tensors can be converted to Python scalars")
+        return int(self.data)

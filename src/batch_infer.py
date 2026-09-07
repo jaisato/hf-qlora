@@ -191,21 +191,37 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 value = json.loads(raw)
                 if not isinstance(value, dict):
                     raise UnknownFormat(f"la línea es {type(value).__name__}, no un objeto")
-                request = row_to_request(value, line)
 
                 # Un id identifica una petición, y sólo una. Puede repetirse sin
                 # querer -dos filas con el mismo `id`, o un `id` explícito que
                 # coincide con el número de línea que otra fila usa por no traer
                 # ninguno- y entonces `done_ids` no distingue cuál está hecha.
-                if request.id in sources:
-                    duplicated.add(request.id)
+                #
+                # Antes del cuerpo, y ése es el orden que importa: validando
+                # primero, una fila mal formada que repetía el id de otra buena
+                # reventaba antes de llegar aquí, así que el grupo nunca se
+                # marcaba como duplicado. La buena se quedaba aceptada y la mala
+                # escribía su error bajo el mismo id, de modo que la salida traía
+                # los dos registros y quien la lea quedándose con el último de
+                # cada id -que es como se lee- veía el error en lugar de la
+                # respuesta generada.
+                identifier = identifier_of(value, line)
+
+                if identifier in sources:
+                    duplicated.add(identifier)
                     raise UnknownFormat(
-                        f"el id {request.id!r} lo usan varias filas; los ids tienen que ser únicos "
+                        f"el id {identifier!r} lo usan varias filas; los ids tienen que ser únicos "
                         "(una fila sin `id` usa su número de línea)"
                     )
 
+                # El id queda cogido aquí, antes de saber si la fila es una
+                # petición: una fila ilegible sigue reclamándolo, y otra que lo
+                # use después es igual de indistinguible para `done_ids`.
+                sources[identifier] = digest(raw)
+
+                request = row_to_request(value, line)
+
                 accepted[request.id] = request
-                sources[request.id] = digest(raw)
                 disputable[request.id] = _rejection(
                     request.id,
                     f"UnknownFormat: el id {request.id!r} lo usan varias filas; los ids tienen que ser "
