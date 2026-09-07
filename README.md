@@ -122,7 +122,7 @@ La salida queda en:
 outputs/qwen15b_qlora_asus/final_adapter
 ```
 
-Junto al adaptador se escriben el tokenizador, `all_metrics.json` (en `output_dir`) y una model card generada desde `model_card_template.md`.
+Junto al adaptador se escriben el tokenizador, `all_metrics.json` (en `output_dir`) y una model card generada desde `model_card_template.md`. La plantilla se renderiza **al arrancar**, con los valores de verdad y tirando el resultado: la card se escribe al final, y una `hub.model_card_template` rota descubierta ahí se lleva por delante la publicación tras horas de entrenamiento.
 
 ### Reanudar un entrenamiento interrumpido
 
@@ -363,8 +363,13 @@ declaró la fila, para poder casar cada salida con su entrada.
   anotan como error en su línea y el trabajo sigue; con `--batch-size 1` se
   reintenta lo que falló. El código de salida es 1 si hubo algún error.
 - El progreso va a **stderr**, así que `stdout` queda libre.
-- `--limit N` procesa sólo N pendientes (útil para probar), `--adapter-dir` sirve
-  otro adaptador y `--quiet` calla el progreso.
+- `--limit N` procesa sólo N pendientes (útil para probar; `0` no procesa
+  ninguna y un negativo se rechaza), `--adapter-dir` sirve otro adaptador y
+  `--quiet` calla el progreso.
+- `dataset.system_prompt` se aplica también aquí, a la fila que no traiga un
+  turno `system` propio: es el mismo que antepone el entrenamiento, y generar
+  sin él es generar con una plantilla distinta de aquella con la que el modelo
+  aprendió.
 
 ## Evaluar el adaptador entrenado
 

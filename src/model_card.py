@@ -77,6 +77,28 @@ def write_adapter_card(
     return destination
 
 
+def check_adapter_card_renders(cfg: dict[str, Any], template_path: str | Path | None = None) -> None:
+    """Comprueba que la plantilla de la card existe, se lee y se puede rellenar.
+
+    Sin escribir nada: es la misma llamada que hace `write_adapter_card()`, con
+    los valores de verdad, sólo que se tira el resultado. Se hace al arrancar
+    porque la de verdad ocurre *después* de entrenar, evaluar y guardar el
+    adaptador: una `hub.model_card_template` que no existe, que no se puede
+    leer o que usa un marcador sin valor no se descubría hasta ahí, y la
+    excepción se llevaba por delante la publicación automática al Hub tras
+    horas de trabajo.
+
+    El juego de marcadores es el mismo con métricas y sin ellas -`metrics_json`
+    está siempre-, así que lo que pase aquí es lo que pasará luego.
+
+    Raises:
+        OSError: la plantilla no existe o no se puede leer.
+        KeyError: usa un marcador para el que no hay valor.
+    """
+    template_file = Path(template_path) if template_path else ADAPTER_TEMPLATE_PATH
+    render_model_card(template_file.read_text(encoding="utf-8"), adapter_card_values(cfg))
+
+
 def write_merged_card(
     output_dir: str | Path,
     *,

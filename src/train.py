@@ -16,7 +16,7 @@ from trl import SFTConfig, SFTTrainer
 from src.config import as_report_to, getenv_bool, load_config, wants_wandb
 from src.data_utils import prepare_dataset_for_sft
 from src.hub import publish_folder
-from src.model_card import write_adapter_card
+from src.model_card import check_adapter_card_renders, write_adapter_card
 from src.model_loader import load_base_model, load_tokenizer, resolve_dtype
 from src.oom import is_out_of_memory
 
@@ -303,6 +303,13 @@ def main(argv: list[str] | None = None) -> None:
         )
     if push_to_hub and not hub_token:
         raise ValueError("hub.push_to_hub está activo pero falta HF_TOKEN.")
+
+    # Y la plantilla de la card, por lo mismo: la card se escribe *después* de
+    # entrenar, evaluar y guardar el adaptador, así que una
+    # `hub.model_card_template` que falta, que no se puede leer o que usa un
+    # marcador sin valor reventaba justo ahí y se llevaba por delante la
+    # publicación. Se renderiza aquí con los valores de verdad y se tira.
+    check_adapter_card_renders(cfg, hub_cfg.get("model_card_template"))
 
     # Igual que la comprobación del Hub: si se pide reanudar y no hay de dónde,
     # que se sepa ahora y no después de cargar modelo y dataset.

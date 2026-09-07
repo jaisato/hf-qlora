@@ -89,12 +89,20 @@ def identifier_of(value: Any, line: int) -> str:
     return str(line)
 
 
-def row_to_request(row: dict[str, Any], line: int) -> Row:
+def row_to_request(row: dict[str, Any], line: int, system_prompt: str | None = None) -> Row:
     """Normaliza una fila de entrada a `(id, conversación)`.
 
     Admite las mismas formas que el dataset de entrenamiento salvo la respuesta,
     que aquí es justo lo que falta: `messages`, `prompt` o
     `instruction`(+`input`).
+
+    `system_prompt` es el de la configuración (`dataset.system_prompt`), y se
+    aplica a la fila que no traiga uno suyo. El entrenamiento lo antepone y la
+    CLI de inferencia también; aquí no llegaba, así que un lote entero se
+    generaba con una plantilla distinta de aquella con la que el modelo aprendió
+    -sin instrucción de sistema donde el entrenamiento la puso-, que es
+    exactamente lo que cambia lo que sale. Una fila con su propio turno `system`
+    manda sobre él: lo dice la fila, que es más concreta que la configuración.
 
     Raises:
         UnknownFormat: si la fila no trae ninguna de ellas.
@@ -138,7 +146,7 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
 
         system = [message["content"] for message in sent if message["role"] == "system"]
         history: list[Message] = [message for message in sent if message["role"] != "system"]
-        return Row(identifier, str(history[-1]["content"]), system[0] if system else None, history)
+        return Row(identifier, str(history[-1]["content"]), system[0] if system else system_prompt, history)
 
     text = _clean(row.get("prompt")) or _clean(row.get("instruction")) or _clean(row.get("question"))
     if not text:
@@ -146,7 +154,7 @@ def row_to_request(row: dict[str, Any], line: int) -> Row:
     context = _clean(row.get("input")) or _clean(row.get("context"))
     if context:
         text = f"{text}\n\nEntrada/contexto:\n{context}"
-    return Row(identifier, text, None, [{"role": "user", "content": text}])
+    return Row(identifier, text, system_prompt, [{"role": "user", "content": text}])
 
 
 def digest(raw: str) -> str:
@@ -159,7 +167,10 @@ def digest(raw: str) -> str:
     return hashlib.sha256(raw.strip().encode("utf-8")).hexdigest()[:16]
 
 
-def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str, str]]:
+def read_requests(
+    path: Path,
+    system_prompt: str | None = None,
+) -> tuple[list[Row], list[dict[str, Any]], dict[str, str]]:
     """Lee el JSONL de entrada.
 
     Devuelve `(peticiones, filas con problemas, huella por id)`. La tercera es
@@ -225,7 +236,7 @@ def read_requests(path: Path) -> tuple[list[Row], list[dict[str, Any]], dict[str
                 # use después es igual de indistinguible para `done_ids`.
                 sources[identifier] = digest(raw)
 
-                request = row_to_request(value, line)
+                request = row_to_request(value, line, system_prompt)
 
                 accepted[request.id] = request
                 disputable[request.id] = _rejection(
@@ -336,6 +347,22 @@ def _still_the_same_row(record: dict[str, Any], identifier: str, sources: Mappin
         # de los dos casos hay una petición que reintentar.
         return True
     return record.get(SOURCE) == sources[identifier]
+
+
+def _not_negative(value: str) -> int:
+    """Un entero que no puede ser negativo, para `--limit`.
+
+    Sin esto `--limit -2` era una rebanada desde el final: `pending[:-2]`
+    genera *todo menos las dos últimas*, que no es lo que pide nadie que
+    escribe un número negativo. Argparse lo rechaza aquí con su mensaje de uso
+    en vez de dejarlo llegar a la GPU.
+    """
+    number = int(value)
+
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"no puede ser negativo: {value}")
+
+    return number
 
 
 def batches(items: list[Row], size: int) -> Iterator[list[Row]]:
@@ -553,7 +580,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--max-new-tokens", type=int, default=None)
     parser.add_argument("--adapter-dir", default=None, help="Carpeta o repo del adaptador; 'none' para el base.")
-    parser.add_argument("--limit", type=int, default=None, help="Procesa como mucho N peticiones pendientes.")
+    parser.add_argument(
+        "--limit",
+        type=_not_negative,
+        default=None,
+        help="Procesa como mucho N peticiones pendientes; 0 no procesa ninguna.",
+    )
     parser.add_argument("--no-4bit", action="store_true")
     parser.add_argument("--quiet", action="store_true", help="Sin progreso en stderr.")
     args = parser.parse_args(argv)
@@ -587,11 +619,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    requests, failures, sources = read_requests(input_path)
+    requests, failures, sources = read_requests(input_path, config.dataset.system_prompt)
     done_ids = already_done(output_path, sources)
     skipped = [request for request in requests if request.id in done_ids]
     pending = [request for request in requests if request.id not in done_ids]
-    if args.limit:
+    # `if args.limit` treated 0 as "no limit" and ran the whole file, and a
+    # negative one sliced from the end - `pending[:-2]` is everything but the
+    # last two. Either way a caller who meant "do nothing" or typed the number
+    # wrong loaded the model and generated a batch that costs real GPU time.
+    if args.limit is not None:
         pending = pending[: args.limit]
 
     if not args.quiet:

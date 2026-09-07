@@ -77,6 +77,37 @@ class TestRowToRequest:
         assert [m["role"] for m in request.history] == ["user", "assistant", "user"]
         assert request.prompt == "Tres"
 
+    def test_the_configured_system_prompt_reaches_a_plain_row(self, batch_infer):
+        """El entrenamiento lo antepone y la CLI también; aquí no llegaba.
+
+        Un lote entero se generaba entonces con una plantilla distinta de
+        aquella con la que el modelo aprendió -sin la instrucción de sistema
+        donde el entrenamiento la puso-, que es exactamente lo que cambia lo que
+        sale.
+        """
+        request = batch_infer.row_to_request({"prompt": "Hola"}, line=1, system_prompt="Eres útil")
+
+        assert request.system_prompt == "Eres útil"
+
+    def test_the_configured_system_prompt_fills_in_a_conversation_without_one(self, batch_infer):
+        row = {"messages": [{"role": "user", "content": "Uno"}]}
+
+        request = batch_infer.row_to_request(row, line=1, system_prompt="Eres útil")
+
+        assert request.system_prompt == "Eres útil"
+
+    def test_a_row_with_its_own_system_turn_overrides_the_configured_one(self, batch_infer):
+        row = {
+            "messages": [
+                {"role": "system", "content": "El de la fila"},
+                {"role": "user", "content": "Uno"},
+            ]
+        }
+
+        request = batch_infer.row_to_request(row, line=1, system_prompt="El de la configuración")
+
+        assert request.system_prompt == "El de la fila", "la fila es más concreta que la configuración"
+
     @pytest.mark.parametrize(
         "row",
         [
@@ -519,6 +550,83 @@ class TestCommand:
         )
 
         assert [row["id"] for row in read_jsonl(output)] == ["a"]
+
+    def test_the_configured_system_prompt_is_rendered_into_every_batch(self, batch_infer, ml_stubs, tmp_path):
+        """De la configuración al chat template, que es donde se nota.
+
+        El entrenamiento antepone `dataset.system_prompt` y la CLI de inferencia
+        también; este camino no lo pasaba, así que un lote entero se generaba
+        con una plantilla distinta de aquella con la que el modelo aprendió.
+        """
+        write_jsonl(tmp_path / "in.jsonl", [{"id": "a", "prompt": "Hola"}])
+        config = write_config(tmp_path, {"dataset": {"system_prompt": "Eres útil"}})
+        output = tmp_path / "out.jsonl"
+
+        assert (
+            batch_infer.main(
+                [
+                    "--config",
+                    str(config),
+                    "--input",
+                    str(tmp_path / "in.jsonl"),
+                    "--output",
+                    str(output),
+                    "--quiet",
+                ]
+            )
+            == 0
+        )
+
+        rendered = ml_stubs.tokenizer.template_calls[-1]
+        assert rendered[0] == {"role": "system", "content": "Eres útil"}
+
+    def test_a_limit_of_zero_generates_nothing(self, batch_infer, ml_stubs, tmp_path):
+        """`if args.limit` leía el 0 como "sin límite" y generaba el fichero entero.
+
+        Quien escribe `--limit 0` no está pidiendo un lote completo, y ese lote
+        cuesta GPU de verdad.
+        """
+        write_jsonl(tmp_path / "in.jsonl", REQUESTS)
+        config = write_config(tmp_path)
+        output = tmp_path / "out.jsonl"
+
+        code = batch_infer.main(
+            [
+                "--config",
+                str(config),
+                "--input",
+                str(tmp_path / "in.jsonl"),
+                "--output",
+                str(output),
+                "--limit",
+                "0",
+                "--quiet",
+            ]
+        )
+
+        assert code == 0
+        assert ml_stubs.model.generate_calls == [], "ni siquiera se llegó a generar"
+        assert not output.exists() or read_jsonl(output) == []
+
+    def test_a_negative_limit_is_refused(self, batch_infer, tmp_path):
+        """Y no una rebanada desde el final: `pending[:-2]` es todo menos dos."""
+        config = write_config(tmp_path)
+
+        with pytest.raises(SystemExit) as exit_code:
+            batch_infer.main(
+                [
+                    "--config",
+                    str(config),
+                    "--input",
+                    str(tmp_path / "in.jsonl"),
+                    "--output",
+                    str(tmp_path / "out.jsonl"),
+                    "--limit",
+                    "-2",
+                ]
+            )
+
+        assert exit_code.value.code == 2
 
     def test_unreadable_rows_are_written_and_the_exit_code_is_one(self, batch_infer, tmp_path):
         path = tmp_path / "in.jsonl"

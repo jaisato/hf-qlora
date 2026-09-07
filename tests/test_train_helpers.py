@@ -284,6 +284,35 @@ class TestModelCard:
         _train()._create_model_card(tmp_path / "adapter", cfg)
         assert (tmp_path / "adapter" / "README.md").read_text(encoding="utf-8") == "# org/m r=4\n"
 
+    @pytest.mark.parametrize(
+        ("template", "error"),
+        [
+            (None, OSError),
+            ("# {{no_existe}}\n", KeyError),
+        ],
+        ids=["a template that is not there", "a placeholder with no value"],
+    )
+    def test_a_broken_template_is_found_before_training(self, ml_stubs, tmp_path, clean_training_env, template, error):
+        """La card se escribe *después* de entrenar, evaluar y guardar.
+
+        Una `hub.model_card_template` que falta, que no se puede leer o que usa
+        un marcador sin valor no se descubría hasta ahí, y la excepción se
+        llevaba por delante la publicación automática al Hub tras horas de
+        trabajo. Ahora se renderiza al arrancar, con los valores de verdad, y se
+        tira el resultado.
+        """
+        path = tmp_path / "card.md"
+        if template is not None:
+            path.write_text(template, encoding="utf-8")
+
+        config = write_config(tmp_path, {"hub": {"model_card_template": str(path)}})
+        train = _train()
+
+        with pytest.raises(error):
+            train.main(["--config", str(config)])
+
+        assert ml_stubs.calls["SFTTrainer"] == [], "ni se llegó a construir el entrenador"
+
 
 @pytest.fixture
 def clean_training_env(monkeypatch):
