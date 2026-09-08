@@ -20,12 +20,14 @@
 .github
 .gitignore
 
+.venv/
+venv/
+
 outputs/
 wandb/
 data/*.arrow
 data/*.parquet
 .cache/
-.dvc/cache/
 
 __pycache__/
 *.py[cod]
@@ -33,6 +35,10 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .ipynb_checkpoints/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 
 *.log
 *.tmp

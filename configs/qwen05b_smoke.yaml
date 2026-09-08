@@ -13,6 +13,7 @@ model:
 dataset:
   train_file: data/train.jsonl
   eval_file: data/eval.jsonl
+  eval_ratio: 0.0
   hf_dataset: null
   hf_config: null
   train_split: train

@@ -5,7 +5,7 @@ import subprocess
 import torch
 
 
-def main():
+def main() -> None:
     print(f"torch.__version__: {torch.__version__}")
     print(f"torch.version.cuda: {torch.version.cuda}")
     print(f"torch.cuda.is_available(): {torch.cuda.is_available()}")
@@ -19,7 +19,7 @@ def main():
     try:
         out = subprocess.check_output(["nvidia-smi"], stderr=subprocess.STDOUT, text=True)
         print(out)
-    except Exception as exc:
+    except (OSError, subprocess.CalledProcessError) as exc:
         print(f"No pude ejecutar nvidia-smi: {exc}")
 
 

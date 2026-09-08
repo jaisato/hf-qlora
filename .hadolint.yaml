@@ -1,0 +1,17 @@
+# Configuración de hadolint (CI y `make lint-docker`).
+failure-threshold: warning
+ignored:
+  # DL3006: la imagen base viene de `ARG CUDA_IMAGE`, cuyo valor por defecto sí
+  # lleva etiqueta (nvidia/cuda:12.8.0-...). hadolint no ve a través del ARG.
+  - DL3006
+  # DL3008: fijar versiones de paquetes apt de Ubuntu se rompe en cuanto el
+  # espejo las retira; la imagen base ya fija la distribución.
+  - DL3008
+  # DL3013: pip/setuptools/wheel se actualizan sin fijar a propósito; todos
+  # los paquetes de la aplicación vienen fijados en requirements.lock, y torch
+  # con TORCH_VERSION (hadolint no ve a través del ARG).
+  - DL3013
+  # DL3042: la caché de pip está en un cache mount de BuildKit
+  # (`--mount=type=cache`), que no forma parte de la imagen; hadolint 2.12 no
+  # reconoce el mount y pide --no-cache-dir.
+  - DL3042
