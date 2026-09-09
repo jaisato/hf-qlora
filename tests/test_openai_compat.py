@@ -371,3 +371,31 @@ class TestStreaming:
         monkeypatch.undo()
         # Si el turno se hubiera quedado tomado, ésta agotaría la espera.
         assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+
+    def test_a_client_gone_before_the_first_byte_does_not_keep_the_slot(self, client, app_module):
+        """Lo mismo que en /generate/stream, por el camino de OpenAI: el turno
+        se suelta aunque el cuerpo no llegue a iterarse nunca."""
+        import asyncio
+
+        from starlette.requests import ClientDisconnect
+
+        from api.schemas import ChatCompletionRequest
+
+        async def scenario() -> bool:
+            app_module.generation_slot = asyncio.Semaphore(1)
+            body = ChatCompletionRequest(messages=MESSAGES, stream=True)
+            response = await app_module.chat_completions(body)
+            assert app_module.generation_slot.locked(), "el endpoint toma el turno antes de contestar"
+
+            async def send(message):
+                raise OSError("connection reset by peer")
+
+            async def receive():
+                return {"type": "http.disconnect"}
+
+            with pytest.raises(ClientDisconnect):
+                await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+
+            return app_module.generation_slot.locked()
+
+        assert asyncio.run(scenario()) is False

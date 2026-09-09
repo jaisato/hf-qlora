@@ -282,3 +282,38 @@ class TestStreamEndpoint:
         response = client.post("/generate/stream", json={"prompt": "hola", "max_new_tokens": 99999})
 
         assert response.status_code == 422
+
+    def test_a_client_gone_before_the_first_byte_does_not_keep_the_slot(self, client, app_module):
+        """El turno se soltaba en el `finally` del generador del cuerpo, y en un
+        generador en el que nunca se entra no se ejecuta ningún `finally`.
+
+        Entre tomar el turno y mandar las cabeceras hay trabajo de verdad
+        -recortar y tokenizar el historial-, y un cliente que se va en ese hueco
+        hace que el envío de las cabeceras falle antes de que nadie itere el
+        cuerpo. El turno es uno, y quedaba tomado para siempre: toda petición
+        posterior a /generate, /generate/stream y /v1/chat/completions
+        respondía 503 hasta reiniciar el proceso.
+        """
+        import asyncio
+
+        from starlette.requests import ClientDisconnect
+
+        from api.schemas import GenerateRequest
+
+        async def scenario() -> bool:
+            app_module.generation_slot = asyncio.Semaphore(1)
+            response = await app_module.generate_stream(GenerateRequest(prompt="hola"))
+            assert app_module.generation_slot.locked(), "el endpoint toma el turno antes de contestar"
+
+            async def send(message):
+                raise OSError("connection reset by peer")
+
+            async def receive():
+                return {"type": "http.disconnect"}
+
+            with pytest.raises(ClientDisconnect):
+                await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+
+            return app_module.generation_slot.locked()
+
+        assert asyncio.run(scenario()) is False

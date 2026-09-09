@@ -18,6 +18,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from api.schemas import (
     GENERATION_QUEUE_TIMEOUT_S,
@@ -337,6 +338,51 @@ def _release_generation_slot() -> None:
         generation_slot.release()
 
 
+class GenerationLease:
+    """El turno de generación de una respuesta en streaming, que se suelta una sola vez.
+
+    Lo sueltan dos sitios -el generador del cuerpo, cuando termina o se
+    abandona, y la propia respuesta, cuando acaba de enviarse pase lo que pase-
+    y el semáforo no distingue una segunda `release()` de un turno de más: dos
+    generaciones entrarían al modelo a la vez. Aquí la primera cuenta y la
+    segunda no hace nada.
+    """
+
+    def __init__(self) -> None:
+        self._held = True
+
+    def release(self) -> None:
+        if not self._held:
+            return
+        self._held = False
+        _release_generation_slot()
+
+
+class LeasedStreamingResponse(StreamingResponse):
+    """Un `StreamingResponse` que suelta el turno aunque el cuerpo no llegue a iterarse.
+
+    El turno se soltaba en el `finally` del generador del cuerpo, y en un
+    generador en el que nunca se entra no se ejecuta ningún `finally`. Entre
+    tomar el turno y mandar las cabeceras hay trabajo de verdad -recortar y
+    tokenizar el historial-, y un cliente que se va en ese hueco hace que el
+    envío de las cabeceras falle antes de que starlette pida el primer trozo
+    del cuerpo: el turno, que es uno, quedaba tomado para siempre y toda
+    petición posterior de generación respondía 503 hasta reiniciar el proceso.
+    Soltarlo al terminar la respuesta, sea como sea que termine, cierra ese
+    hueco; el generador lo sigue soltando antes cuando sí llega a correr.
+    """
+
+    def __init__(self, *args: Any, lease: GenerationLease, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lease = lease
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.lease.release()
+
+
 @app.post("/generate", response_model=GenerateResponse)
 async def generate(req: GenerateRequest) -> GenerateResponse:
     _require_model()
@@ -454,6 +500,7 @@ async def _stream_generation(
     prepared: PreparedPrompt,
     dropped: int,
     req: GenerateRequest,
+    lease: GenerationLease,
 ) -> AsyncIterator[str]:
     """Cuerpo SSE: metadatos, un evento por trozo de texto y `[DONE]`."""
     stop = threading.Event()
@@ -497,7 +544,7 @@ async def _stream_generation(
         # generación en el token siguiente en vez de dejar la GPU trabajando
         # para nadie con el turno tomado.
         stop.set()
-        _release_generation_slot()
+        lease.release()
 
 
 @app.post("/generate/stream")
@@ -513,6 +560,7 @@ async def generate_stream(req: GenerateRequest) -> StreamingResponse:
     _require_model()
     system_prompt, conversation = _conversation_from(req)
     await _take_generation_slot()
+    lease = GenerationLease()
 
     try:
         prepared, dropped = await run_in_threadpool(
@@ -524,16 +572,17 @@ async def generate_stream(req: GenerateRequest) -> StreamingResponse:
             req,
         )
     except ContextBudgetExceeded as exc:
-        _release_generation_slot()
+        lease.release()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except BaseException:
-        _release_generation_slot()
+        lease.release()
         raise
 
-    return StreamingResponse(
-        _stream_generation(prepared, dropped, req),
+    return LeasedStreamingResponse(
+        _stream_generation(prepared, dropped, req, lease),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
+        lease=lease,
     )
 
 
@@ -653,6 +702,7 @@ def _chunk(completion_id: str, created: int, model: str, delta: dict[str, Any], 
 async def _stream_chat_completion(
     prepared: PreparedPrompt,
     req: GenerateRequest,
+    lease: GenerationLease,
     *,
     completion_id: str,
     created: int,
@@ -693,7 +743,7 @@ async def _stream_chat_completion(
         yield SSE_DONE
     finally:
         stop.set()
-        _release_generation_slot()
+        lease.release()
 
 
 @app.post("/v1/chat/completions", response_model=None)
@@ -714,6 +764,7 @@ async def chat_completions(body: ChatCompletionRequest) -> Any:
         return _openai_error(exc.status_code, str(exc.detail), exc.headers)
 
     if body.stream:
+        lease = GenerationLease()
         try:
             prepared, _ = await run_in_threadpool(
                 _trim_and_prepare,
@@ -724,16 +775,19 @@ async def chat_completions(body: ChatCompletionRequest) -> Any:
                 req,
             )
         except ContextBudgetExceeded as exc:
-            _release_generation_slot()
+            lease.release()
             return _openai_error(422, str(exc))
         except BaseException:
-            _release_generation_slot()
+            lease.release()
             raise
 
-        return StreamingResponse(
-            _stream_chat_completion(prepared, req, completion_id=completion_id, created=created, model_name=model_name),
+        return LeasedStreamingResponse(
+            _stream_chat_completion(
+                prepared, req, lease, completion_id=completion_id, created=created, model_name=model_name
+            ),
             media_type="text/event-stream",
             headers=SSE_HEADERS,
+            lease=lease,
         )
 
     try:
