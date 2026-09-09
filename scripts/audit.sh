@@ -2,13 +2,14 @@
 # Auditoría de vulnerabilidades conocidas (pip-audit) del lock de ejecución y
 # de las dependencias de desarrollo. La usa CI (job `audit`) y `make audit`.
 #
-# Avisos aceptados a sabiendas. Todos afectan a transformers 4.57.x / datasets
-# 4.8.x y sólo tienen arreglo en la rama mayor siguiente (transformers 5.x,
-# datasets 5.x), que este kit aún no ha migrado: cambiar de rama mayor exige
-# revalidar el entrenamiento con GPU, que CI no puede hacer. Todos comparten
-# el mismo vector -cargar un repositorio de modelo o dataset controlado por un
-# atacante-, y este kit carga los modelos oficiales de Qwen y un JSONL local.
-# Revisar esta lista en cuanto se haga la migración a transformers 5.
+# Avisos aceptados a sabiendas. Salvo el último, todos afectan a transformers
+# 4.57.x / datasets 4.8.x y sólo tienen arreglo en la rama mayor siguiente
+# (transformers 5.x, datasets 5.x), que este kit aún no ha migrado: cambiar de
+# rama mayor exige revalidar el entrenamiento con GPU, que CI no puede hacer.
+# Todos comparten el mismo vector -cargar un repositorio de modelo o dataset
+# controlado por un atacante-, y este kit carga los modelos oficiales de Qwen,
+# sus propios checkpoints y un JSONL local. Revisar esta lista en cuanto se
+# haga la migración a transformers 5 y en cada actualización de accelerate.
 IGNORED_VULNS=(
   # transformers: script de conversión de checkpoints X-CLIP (no se usa).
   PYSEC-2025-217
@@ -28,6 +29,11 @@ IGNORED_VULNS=(
   # datasets: path traversal en los builders de carpetas (imagefolder,
   # audiofolder) vía file_name; aquí sólo se usa el builder json. Fix en 5.0.1.
   PYSEC-2026-3716
+  # accelerate: path traversal en load_checkpoint_in_model y
+  # load_checkpoint_and_dispatch por entradas weight_map sin sanear en el
+  # índice de un checkpoint fragmentado (modelo no confiable). Sin versión
+  # corregida: 1.14.0 es la última publicada a 2026-09-09.
+  CVE-2026-69112
 )
 
 set -euo pipefail
