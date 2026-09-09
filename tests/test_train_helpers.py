@@ -135,8 +135,15 @@ class TestBuildSftConfigKwargs:
             report_to=["wandb"],
         )
 
-    def test_use_cache_is_not_an_sft_config_field(self, kwargs):
-        """El TypeError que impedía arrancar el entrenamiento."""
+    def test_use_cache_is_left_to_its_default(self, kwargs):
+        """El TypeError que impedía arrancar el entrenamiento, y su secuela.
+
+        En transformers 4.x `use_cache` no era un campo de `TrainingArguments` y
+        pasarlo rompía al arrancar; la 5 lo añade con False por defecto y el
+        Trainer lo escribe en `model.config`. Como el valor que se quiere es el
+        defecto, no se pasa: el mismo kwargs vale para cualquier 5.x, tuviera o
+        no el campo. tests/heavy fija el defecto contra la pila real.
+        """
         assert "use_cache" not in kwargs
 
     def test_no_hub_credentials_reach_training_arguments(self, kwargs):

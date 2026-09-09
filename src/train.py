@@ -231,9 +231,11 @@ def build_sft_config_kwargs(
 
     Tres ausencias deliberadas:
 
-    - `use_cache`: ni `SFTConfig` ni `TrainingArguments` tienen ese campo, así
-      que pasarlo era un `TypeError` al arrancar. `load_base_model` ya deja
-      `model.config.use_cache = False` para entrenar.
+    - `use_cache`: en transformers 4.x no era un campo de `TrainingArguments` y
+      pasarlo era un `TypeError` al arrancar; la 5 lo añade (False por defecto)
+      y el Trainer lo escribe en `model.config` al construirse. Se deja en su
+      valor por defecto, que es el que se quiere con gradient checkpointing, y
+      `load_base_model` deja lo mismo para quien cargue el modelo sin Trainer.
     - `save_safetensors`: desapareció en transformers 5, donde safetensors es
       el único formato de guardado; la opción no tenía nada que seleccionar y
       el comportamiento es el que pedía aquel `True`.
