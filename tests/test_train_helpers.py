@@ -449,6 +449,23 @@ class TestMainWithoutPublishing:
         # Cuantizado y preparado para k-bit.
         assert stubs.calls["prepare_model_for_kbit_training"] == [{"use_gradient_checkpointing": True}]
 
+    def test_tf32_is_not_requested_from_a_gpu_that_does_not_have_it(self, stub_factory, tmp_path, clean_training_env):
+        """TF32 es de Ampere (capacidad 8.0) en adelante; una Turing no lo tiene.
+
+        `tf32=True` se pasaba a `SFTConfig` con sólo que hubiera CUDA, y
+        `TrainingArguments` lo comprueba de verdad: en una RTX 2070 o 2080 -de
+        8 GB, justo las tarjetas a las que apunta este kit- lanzaba
+        `ValueError: --tf32 requires Ampere or a newer GPU` antes de entrenar
+        nada. `allow_tf32` sobre el backend se queda como estaba, que en esas
+        tarjetas es un ajuste que torch ignora.
+        """
+        stubs = stub_factory(cuda=True, bf16=False, compute_capability=(7, 5))
+        config = write_config(tmp_path)
+        _train().main(["--config", str(config)])
+        sft_kwargs = stubs.calls["SFTConfig"][0]
+        assert sft_kwargs["tf32"] is False
+        assert sft_kwargs["fp16"] is True and sft_kwargs["bf16"] is False
+
     def test_oom_prints_a_hint_and_propagates(self, ml_stubs, tmp_path, clean_training_env, capsys):
         ml_stubs.train_raises = ml_stubs.torch.cuda.OutOfMemoryError("CUDA out of memory")
         config = write_config(tmp_path)

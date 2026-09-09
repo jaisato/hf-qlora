@@ -198,6 +198,20 @@ def build_peft_config(lora_cfg: dict[str, Any]) -> LoraConfig:
     )
 
 
+def supports_tf32(cuda: bool) -> bool:
+    """Si la GPU tiene TF32, que es lo que `SFTConfig(tf32=True)` exige.
+
+    TF32 es de Ampere (capacidad de cómputo 8.0) en adelante, y
+    `TrainingArguments` no lo pide por pedir: en una tarjeta sin él lanza
+    `ValueError: --tf32 requires Ampere or a newer GPU`. Se pasaba `True` con
+    sólo que hubiera CUDA, así que en una RTX 2070 o 2080 -de 8 GB, justo las
+    tarjetas a las que apunta este kit- el entrenamiento moría al construir la
+    configuración, antes de tocar el modelo. `allow_tf32` sobre el backend es
+    otra cosa: torch lo ignora donde no aplica, y se deja como estaba.
+    """
+    return cuda and tuple(torch.cuda.get_device_capability(0)) >= (8, 0)
+
+
 def build_sft_config_kwargs(
     cfg: dict[str, Any],
     *,
@@ -363,7 +377,7 @@ def main(argv: list[str] | None = None) -> None:
             seed=seed,
             bf16=bf16,
             fp16=fp16,
-            tf32=cuda,
+            tf32=supports_tf32(cuda),
             eval_strategy="steps" if eval_dataset is not None else "no",
             report_to=report_to,
         )
