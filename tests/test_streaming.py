@@ -345,7 +345,7 @@ class TestStreamEndpoint:
 
         monkeypatch.setattr(app_module, "stream_tokens", spying_stream_tokens)
 
-        async def scenario() -> bool:
+        async def scenario() -> tuple[bool, bool]:
             app_module.generation_slot = asyncio.Semaphore(1)
             response = await app_module.generate_stream(GenerateRequest(prompt="hola", max_new_tokens=64))
             sent: list[dict[str, object]] = []
@@ -363,7 +363,11 @@ class TestStreamEndpoint:
             with pytest.raises(ClientDisconnect):
                 await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
 
-            return app_module.generation_slot.locked()
+            # Mirado dentro del bucle: al terminar, `asyncio.run` cierra todos
+            # los generadores asíncronos que sigan abiertos, y eso habría
+            # puesto `stop` por su cuenta; en un servidor el bucle no termina.
+            return app_module.generation_slot.locked(), captured["stop"].is_set()
 
-        assert asyncio.run(scenario()) is False
-        assert captured["stop"].is_set(), "el generador del cuerpo no se cerró: el modelo sigue generando para nadie"
+        slot_taken, stopped = asyncio.run(scenario())
+        assert slot_taken is False
+        assert stopped, "el generador del cuerpo no se cerró: el modelo sigue generando para nadie"
