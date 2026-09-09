@@ -198,6 +198,46 @@ def build_peft_config(lora_cfg: dict[str, Any]) -> LoraConfig:
     )
 
 
+def supports_tf32(cuda: bool) -> bool:
+    """Si la GPU tiene TF32, que es lo que `SFTConfig(tf32=True)` exige.
+
+    TF32 es de Ampere (capacidad de cómputo 8.0) en adelante, y
+    `TrainingArguments` no lo pide por pedir: en una tarjeta sin él lanza
+    `ValueError: --tf32 requires Ampere or a newer GPU`. Se pasaba `True` con
+    sólo que hubiera CUDA, así que en una RTX 2070 o 2080 -de 8 GB, justo las
+    tarjetas a las que apunta este kit- el entrenamiento moría al construir la
+    configuración, antes de tocar el modelo. `allow_tf32` sobre el backend es
+    otra cosa: torch lo ignora donde no aplica, y se deja como estaba.
+    """
+    return cuda and tuple(torch.cuda.get_device_capability(0)) >= (8, 0)
+
+
+def _warmup_steps(train_cfg: dict[str, Any]) -> float:
+    """La proporción de calentamiento del YAML, en la forma que transformers 5 lee.
+
+    transformers 5 fundió `warmup_ratio` en `warmup_steps`: un float en [0, 1)
+    es la proporción del total de pasos, y cualquier valor >= 1 son pasos
+    exactos (`get_warmup_steps` hace `int(x)`). `warmup_ratio` ya no es un
+    campo de `TrainingArguments` y, al ser un dataclass, pasarlo es un
+    TypeError; la clave del YAML conserva su nombre para no romper los YAML.
+
+    El 1.0 que la 4.x admitía -calentar durante todo el entrenamiento- no
+    tiene traducción: como float sería un solo paso, en silencio, y como pasos
+    exactos habría que conocer el total, que depende del dataset y de las
+    épocas. El esquema lo rechaza al cargar y aquí se rechaza también, porque
+    esta función se llama con diccionarios que no han pasado por él.
+    """
+    ratio = float(train_cfg.get("warmup_ratio", 0.03))
+
+    if not 0.0 <= ratio < 1.0:
+        raise ValueError(
+            f"training.warmup_ratio debe estar en [0, 1) y vale {ratio}: transformers 5 lee un "
+            "warmup_steps >= 1 como un número de pasos, no como una proporción"
+        )
+
+    return ratio
+
+
 def build_sft_config_kwargs(
     cfg: dict[str, Any],
     *,
@@ -215,11 +255,16 @@ def build_sft_config_kwargs(
     suite ligera) y para construir el `SFTConfig` real con ellos en el job
     `heavy-cpu` de CI, que es el que detecta un argumento que trl no acepta.
 
-    Dos ausencias deliberadas:
+    Tres ausencias deliberadas:
 
-    - `use_cache`: ni `SFTConfig` ni `TrainingArguments` tienen ese campo, así
-      que pasarlo era un `TypeError` al arrancar. `load_base_model` ya deja
-      `model.config.use_cache = False` para entrenar.
+    - `use_cache`: en transformers 4.x no era un campo de `TrainingArguments` y
+      pasarlo era un `TypeError` al arrancar; la 5 lo añade (False por defecto)
+      y el Trainer lo escribe en `model.config` al construirse. Se deja en su
+      valor por defecto, que es el que se quiere con gradient checkpointing, y
+      `load_base_model` deja lo mismo para quien cargue el modelo sin Trainer.
+    - `save_safetensors`: desapareció en transformers 5, donde safetensors es
+      el único formato de guardado; la opción no tenía nada que seleccionar y
+      el comportamiento es el que pedía aquel `True`.
     - `push_to_hub`/`hub_model_id`/`hub_token`: con ellos el Trainer publica
       `output_dir` (checkpoints incluidos) en cada guardado y escribe el token
       dentro de `training_args.bin`, que también sube. La publicación la hace
@@ -239,7 +284,7 @@ def build_sft_config_kwargs(
         "gradient_accumulation_steps": int(train_cfg.get("gradient_accumulation_steps", 16)),
         "learning_rate": float(train_cfg.get("learning_rate", 2e-4)),
         "lr_scheduler_type": train_cfg.get("lr_scheduler_type", "cosine"),
-        "warmup_ratio": float(train_cfg.get("warmup_ratio", 0.03)),
+        "warmup_steps": _warmup_steps(train_cfg),
         "weight_decay": float(train_cfg.get("weight_decay", 0.0)),
         "max_grad_norm": float(train_cfg.get("max_grad_norm", 0.3)),
         "optim": train_cfg.get("optim", "paged_adamw_8bit"),
@@ -261,7 +306,6 @@ def build_sft_config_kwargs(
         "completion_only_loss": True,
         "dataset_num_proc": int(cfg.get("dataset", {}).get("dataset_num_proc", 1)),
         "dataloader_num_workers": 0,
-        "save_safetensors": True,
         "torch_empty_cache_steps": train_cfg.get("torch_empty_cache_steps", None),
         "push_to_hub": False,
     }
@@ -363,7 +407,7 @@ def main(argv: list[str] | None = None) -> None:
             seed=seed,
             bf16=bf16,
             fp16=fp16,
-            tf32=cuda,
+            tf32=supports_tf32(cuda),
             eval_strategy="steps" if eval_dataset is not None else "no",
             report_to=report_to,
         )

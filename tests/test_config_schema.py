@@ -87,6 +87,9 @@ class TestRejectedConfigurations:
             ({"lora": {"bias": "todos"}}, "lora.bias"),
             ({"training": {"learning_rate": -1}}, "training.learning_rate"),
             ({"training": {"learning_rate": "rápido"}}, "training.learning_rate"),
+            # 1.0 era válido en transformers 4.x; la 5 lo leería como un solo
+            # paso de calentamiento, así que se rechaza en vez de traducirlo mal.
+            ({"training": {"warmup_ratio": 1.0}}, "training.warmup_ratio"),
             ({"training": {"lr_scheduler_type": "cosino"}}, "training.lr_scheduler_type"),
             # Un nombre que Transformers no tiene tampoco pasa por parecerse a
             # los que sí: el esquema es la lista, no un prefijo.

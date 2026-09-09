@@ -386,8 +386,11 @@ class MLStubs:
     nuevo contra estos dobles.
     """
 
-    def __init__(self, *, cuda: bool = False, bf16: bool = False) -> None:
+    def __init__(self, *, cuda: bool = False, bf16: bool = False, compute_capability: tuple[int, int] = (8, 6)) -> None:
         self.cuda = cuda
+        # La de una RTX 3060 por defecto: Ampere, con TF32. Una Turing (RTX
+        # 2070/2080, también de 8 GB) es (7, 5).
+        self.compute_capability = compute_capability
         self.calls: dict[str, list[Any]] = defaultdict(list)
         self.tokenizer: Any = FakeTokenizer()
         self.model: Any = FakeModel()
@@ -438,6 +441,7 @@ class MLStubs:
             get_device_name=lambda index=0: "Fake GPU",
             device_count=lambda: 1 if cuda else 0,
             get_device_properties=lambda index=0: types.SimpleNamespace(total_memory=8 * 1024**3),
+            get_device_capability=lambda index=0: self.compute_capability,
             empty_cache=empty_cache,
             OutOfMemoryError=FakeOutOfMemoryError,
         )

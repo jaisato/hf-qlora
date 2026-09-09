@@ -135,8 +135,15 @@ class TestBuildSftConfigKwargs:
             report_to=["wandb"],
         )
 
-    def test_use_cache_is_not_an_sft_config_field(self, kwargs):
-        """El TypeError que impedía arrancar el entrenamiento."""
+    def test_use_cache_is_left_to_its_default(self, kwargs):
+        """El TypeError que impedía arrancar el entrenamiento, y su secuela.
+
+        En transformers 4.x `use_cache` no era un campo de `TrainingArguments` y
+        pasarlo rompía al arrancar; la 5 lo añade con False por defecto y el
+        Trainer lo escribe en `model.config`. Como el valor que se quiere es el
+        defecto, no se pasa: el mismo kwargs vale para cualquier 5.x, tuviera o
+        no el campo. tests/heavy fija el defecto contra la pila real.
+        """
         assert "use_cache" not in kwargs
 
     def test_no_hub_credentials_reach_training_arguments(self, kwargs):
@@ -162,8 +169,27 @@ class TestBuildSftConfigKwargs:
         assert kwargs["eval_strategy"] == "steps"
         assert kwargs["report_to"] == ["wandb"]
         assert kwargs["completion_only_loss"] is True
-        assert kwargs["save_safetensors"] is True
         assert kwargs["gradient_checkpointing_kwargs"] == {"use_reentrant": False}
+
+    def test_transformers_5_spelling_of_the_arguments(self, kwargs):
+        """`warmup_ratio` y `save_safetensors` ya no son campos: pasarlos es un TypeError."""
+        assert "warmup_ratio" not in kwargs
+        assert kwargs["warmup_steps"] == 0.03, "la proporción del YAML viaja como float en [0, 1)"
+        assert "save_safetensors" not in kwargs
+
+    def test_a_full_training_warmup_has_no_spelling_in_transformers_5(self, ml_stubs):
+        """`warmup_ratio: 1.0` viajaba como `warmup_steps=1.0`, que la 5 lee como un solo paso."""
+        with pytest.raises(ValueError, match="warmup_ratio"):
+            _train().build_sft_config_kwargs(
+                {"training": {"warmup_ratio": 1.0}},
+                output_dir="o",
+                seed=1,
+                bf16=False,
+                fp16=False,
+                tf32=False,
+                eval_strategy="no",
+                report_to="none",
+            )
 
     def test_defaults_when_the_yaml_is_sparse(self, ml_stubs):
         kwargs = _train().build_sft_config_kwargs(
@@ -448,6 +474,23 @@ class TestMainWithoutPublishing:
         assert stubs.torch.backends.cuda.matmul.allow_tf32 is True
         # Cuantizado y preparado para k-bit.
         assert stubs.calls["prepare_model_for_kbit_training"] == [{"use_gradient_checkpointing": True}]
+
+    def test_tf32_is_not_requested_from_a_gpu_that_does_not_have_it(self, stub_factory, tmp_path, clean_training_env):
+        """TF32 es de Ampere (capacidad 8.0) en adelante; una Turing no lo tiene.
+
+        `tf32=True` se pasaba a `SFTConfig` con sólo que hubiera CUDA, y
+        `TrainingArguments` lo comprueba de verdad: en una RTX 2070 o 2080 -de
+        8 GB, justo las tarjetas a las que apunta este kit- lanzaba
+        `ValueError: --tf32 requires Ampere or a newer GPU` antes de entrenar
+        nada. `allow_tf32` sobre el backend se queda como estaba, que en esas
+        tarjetas es un ajuste que torch ignora.
+        """
+        stubs = stub_factory(cuda=True, bf16=False, compute_capability=(7, 5))
+        config = write_config(tmp_path)
+        _train().main(["--config", str(config)])
+        sft_kwargs = stubs.calls["SFTConfig"][0]
+        assert sft_kwargs["tf32"] is False
+        assert sft_kwargs["fp16"] is True and sft_kwargs["bf16"] is False
 
     def test_oom_prints_a_hint_and_propagates(self, ml_stubs, tmp_path, clean_training_env, capsys):
         ml_stubs.train_raises = ml_stubs.torch.cuda.OutOfMemoryError("CUDA out of memory")

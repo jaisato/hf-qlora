@@ -67,12 +67,23 @@ class TestSftConfig:
         assert args.push_to_hub is False
         assert args.hub_token is None
         assert args.eval_strategy == "steps"
-        assert not hasattr(args, "use_cache")
+        # El código no lo pasa: en transformers 5 es un campo con False por
+        # defecto, y el Trainer lo escribe en model.config al construirse.
+        assert args.use_cache is False
 
-    def test_use_cache_is_rejected_by_the_real_sft_config(self, tmp_path):
-        """El argumento que impedía arrancar: ni SFTConfig ni TrainingArguments lo tienen."""
-        with pytest.raises(TypeError):
-            trl.SFTConfig(output_dir=str(tmp_path), use_cache=False)
+    def test_use_cache_is_a_training_argument_that_defaults_to_off(self, tmp_path):
+        """El argumento que impedía arrancar cambió de sitio, no de valor.
+
+        En transformers 4.x `use_cache` no era un campo de `TrainingArguments` y
+        pasarlo a `SFTConfig` era un `TypeError`; la 5 lo añade con False por
+        defecto y `Trainer.__init__` lo escribe en `model.config.use_cache`. Es
+        el valor que el entrenamiento quiere (con gradient checkpointing la caché
+        no sirve), así que `build_sft_config_kwargs` lo deja en su defecto y este
+        test fija que el defecto siga siendo ése.
+        """
+        args = trl.SFTConfig(output_dir=str(tmp_path), bf16=False, use_cache=False)
+        assert args.use_cache is False
+        assert trl.SFTConfig(output_dir=str(tmp_path), bf16=False).use_cache is False
 
 
 class TestDatasets:
