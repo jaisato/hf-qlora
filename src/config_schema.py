@@ -99,7 +99,11 @@ class TrainingCfg(_Section):
     gradient_accumulation_steps: int = Field(default=16, ge=1)
     learning_rate: float = Field(default=2e-4, gt=0.0)
     lr_scheduler_type: LrSchedulerType = "cosine"
-    warmup_ratio: float = Field(default=0.03, ge=0.0, le=1.0)
+    # Estrictamente menor que 1: transformers 5 recibe la proporción como un
+    # `warmup_steps` en coma flotante y lee cualquier valor >= 1 como un número
+    # de pasos. Un 1.0 -todo el entrenamiento, que la 4.x admitía- sería un
+    # solo paso, en silencio; ver `_warmup_steps` en src/train.py.
+    warmup_ratio: float = Field(default=0.03, ge=0.0, lt=1.0)
     weight_decay: float = Field(default=0.0, ge=0.0)
     max_grad_norm: float = Field(default=0.3, gt=0.0)
     max_length: int = Field(default=768, ge=8)

@@ -212,6 +212,32 @@ def supports_tf32(cuda: bool) -> bool:
     return cuda and tuple(torch.cuda.get_device_capability(0)) >= (8, 0)
 
 
+def _warmup_steps(train_cfg: dict[str, Any]) -> float:
+    """La proporción de calentamiento del YAML, en la forma que transformers 5 lee.
+
+    transformers 5 fundió `warmup_ratio` en `warmup_steps`: un float en [0, 1)
+    es la proporción del total de pasos, y cualquier valor >= 1 son pasos
+    exactos (`get_warmup_steps` hace `int(x)`). `warmup_ratio` ya no es un
+    campo de `TrainingArguments` y, al ser un dataclass, pasarlo es un
+    TypeError; la clave del YAML conserva su nombre para no romper los YAML.
+
+    El 1.0 que la 4.x admitía -calentar durante todo el entrenamiento- no
+    tiene traducción: como float sería un solo paso, en silencio, y como pasos
+    exactos habría que conocer el total, que depende del dataset y de las
+    épocas. El esquema lo rechaza al cargar y aquí se rechaza también, porque
+    esta función se llama con diccionarios que no han pasado por él.
+    """
+    ratio = float(train_cfg.get("warmup_ratio", 0.03))
+
+    if not 0.0 <= ratio < 1.0:
+        raise ValueError(
+            f"training.warmup_ratio debe estar en [0, 1) y vale {ratio}: transformers 5 lee un "
+            "warmup_steps >= 1 como un número de pasos, no como una proporción"
+        )
+
+    return ratio
+
+
 def build_sft_config_kwargs(
     cfg: dict[str, Any],
     *,
@@ -258,12 +284,7 @@ def build_sft_config_kwargs(
         "gradient_accumulation_steps": int(train_cfg.get("gradient_accumulation_steps", 16)),
         "learning_rate": float(train_cfg.get("learning_rate", 2e-4)),
         "lr_scheduler_type": train_cfg.get("lr_scheduler_type", "cosine"),
-        # transformers 5 fundió `warmup_ratio` en `warmup_steps`: un entero son
-        # pasos exactos y un float en [0, 1) la proporción del total, que es lo
-        # que `warmup_ratio` significaba. `warmup_ratio` ya no es un campo de
-        # TrainingArguments y, al ser un dataclass, pasarlo es un TypeError. La
-        # clave de configuración conserva su nombre para no romper los YAML.
-        "warmup_steps": float(train_cfg.get("warmup_ratio", 0.03)),
+        "warmup_steps": _warmup_steps(train_cfg),
         "weight_decay": float(train_cfg.get("weight_decay", 0.0)),
         "max_grad_norm": float(train_cfg.get("max_grad_norm", 0.3)),
         "optim": train_cfg.get("optim", "paged_adamw_8bit"),

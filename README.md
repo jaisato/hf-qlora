@@ -654,7 +654,8 @@ código al subir de rama mayor, por si mantienes un fork con la 4.x:
 - `warmup_ratio` desaparece de `TrainingArguments`: la proporción del YAML
   (`training.warmup_ratio`, que conserva su nombre) viaja a `SFTConfig` como
   `warmup_steps` en coma flotante dentro de `[0, 1)`, que la 5 interpreta como
-  proporción.
+  proporción. Un `1.0` (todo el entrenamiento, que la 4.x admitía) ya no tiene
+  traducción: la 5 lo leería como un solo paso, así que el esquema lo rechaza.
 - `save_safetensors` desaparece (safetensors es el único formato de guardado).
 - `torch_dtype` pasa a `dtype` en `from_pretrained` (ya estaba hecho).
 - transformers 5 exige `huggingface_hub` 1.x; lo que este kit importa de él

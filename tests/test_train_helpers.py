@@ -177,6 +177,20 @@ class TestBuildSftConfigKwargs:
         assert kwargs["warmup_steps"] == 0.03, "la proporción del YAML viaja como float en [0, 1)"
         assert "save_safetensors" not in kwargs
 
+    def test_a_full_training_warmup_has_no_spelling_in_transformers_5(self, ml_stubs):
+        """`warmup_ratio: 1.0` viajaba como `warmup_steps=1.0`, que la 5 lee como un solo paso."""
+        with pytest.raises(ValueError, match="warmup_ratio"):
+            _train().build_sft_config_kwargs(
+                {"training": {"warmup_ratio": 1.0}},
+                output_dir="o",
+                seed=1,
+                bf16=False,
+                fp16=False,
+                tf32=False,
+                eval_strategy="no",
+                report_to="none",
+            )
+
     def test_defaults_when_the_yaml_is_sparse(self, ml_stubs):
         kwargs = _train().build_sft_config_kwargs(
             {}, output_dir="o", seed=1, bf16=False, fp16=False, tf32=False, eval_strategy="no", report_to="none"
