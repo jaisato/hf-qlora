@@ -17,5 +17,8 @@ pyyaml>=6.0.2,<7.0.0
 pydantic>=2.10.0,<3.0.0
 fastapi>=0.115.0,<1.0.0
 httpx>=0.28.0,<1.0.0
-huggingface_hub>=0.34.0,<1.0.0
+# Misma rama mayor que en requirements.txt: el job heavy-cpu de CI y el
+# Dockerfile instalan este fichero junto al lock, y una cota <1 aquí contra el
+# huggingface-hub 1.x que transformers 5 exige es una ResolutionImpossible.
+huggingface_hub>=1.5.0,<2.0.0
 rich>=13.9.0,<16.0.0

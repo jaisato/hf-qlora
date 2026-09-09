@@ -162,8 +162,13 @@ class TestBuildSftConfigKwargs:
         assert kwargs["eval_strategy"] == "steps"
         assert kwargs["report_to"] == ["wandb"]
         assert kwargs["completion_only_loss"] is True
-        assert kwargs["save_safetensors"] is True
         assert kwargs["gradient_checkpointing_kwargs"] == {"use_reentrant": False}
+
+    def test_transformers_5_spelling_of_the_arguments(self, kwargs):
+        """`warmup_ratio` y `save_safetensors` ya no son campos: pasarlos es un TypeError."""
+        assert "warmup_ratio" not in kwargs
+        assert kwargs["warmup_steps"] == 0.03, "la proporción del YAML viaja como float en [0, 1)"
+        assert "save_safetensors" not in kwargs
 
     def test_defaults_when_the_yaml_is_sparse(self, ml_stubs):
         kwargs = _train().build_sft_config_kwargs(

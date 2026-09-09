@@ -5,15 +5,31 @@
 # `requirements-torch.txt`, que el lock usa como restricción.
 #
 # Las cotas superiores excluyen las ramas mayores que aún no se han verificado
-# con este código (transformers 5.x, trl 1.x, huggingface_hub 1.x). El fichero
+# con este código (transformers 6.x, trl 1.x, huggingface_hub 2.x). El fichero
 # reproducible es `requirements.lock`, que se genera con `make lock`.
-transformers>=4.56.2,<5.0.0
-datasets>=3.6.0,<5.0.0
+#
+# transformers < 5 arrastra cuatro avisos sin arreglo dentro de la rama 4.x, y
+# todos tocan caminos que este kit recorre: cargar un modelo del Hub con
+# from_pretrained (PYSEC-2026-2289, fix 5.3.0), reanudar desde un checkpoint
+# (PYSEC-2026-2288, 5.0.0), guardar el tokenizador (CVE-2026-9856, 5.10.0) y
+# la ruta LightGlue (PYSEC-2026-2290, 5.5.0). El suelo que los cierra todos es
+# 5.10.0. La 5 cambia tres argumentos que este código pasaba: `warmup_ratio`
+# pasa a `warmup_steps` (float = proporción), `save_safetensors` desaparece y
+# `torch_dtype` es `dtype`; src/train.py y src/model_loader.py lo explican.
+transformers>=5.10.0,<6.0.0
+# datasets <= 5.0.0: PYSEC-2026-3716, path traversal por `file_name` en los
+# builders de carpeta. Corregido en 5.0.1.
+datasets>=5.0.1,<6.0.0
 accelerate>=1.7.0,<2.0.0
-peft>=0.15.0,<1.0.0
-trl>=0.20.0,<1.0.0
+# peft y trl: el primer rango de cada uno que resuelve contra transformers 5.x.
+peft>=0.20.0,<1.0.0
+trl>=0.29.0,<1.0.0
 bitsandbytes>=0.45.0,<1.0.0
-huggingface_hub>=0.34.0,<1.0.0
+# transformers 5.x exige huggingface_hub 1.x, así que la cota anterior
+# (<1.0.0) no tenía intersección con él y la instalación terminaba en
+# ResolutionImpossible. Lo que este kit importa del paquete (create_repo,
+# upload_folder, update_repo_settings en src/push_to_hub.py) sigue en 1.x.
+huggingface_hub>=1.5.0,<2.0.0
 safetensors>=0.5.0,<1.0.0
 tokenizers>=0.21.0,<1.0.0
 sentencepiece>=0.2.0,<1.0.0

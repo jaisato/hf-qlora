@@ -229,11 +229,14 @@ def build_sft_config_kwargs(
     suite ligera) y para construir el `SFTConfig` real con ellos en el job
     `heavy-cpu` de CI, que es el que detecta un argumento que trl no acepta.
 
-    Dos ausencias deliberadas:
+    Tres ausencias deliberadas:
 
     - `use_cache`: ni `SFTConfig` ni `TrainingArguments` tienen ese campo, así
       que pasarlo era un `TypeError` al arrancar. `load_base_model` ya deja
       `model.config.use_cache = False` para entrenar.
+    - `save_safetensors`: desapareció en transformers 5, donde safetensors es
+      el único formato de guardado; la opción no tenía nada que seleccionar y
+      el comportamiento es el que pedía aquel `True`.
     - `push_to_hub`/`hub_model_id`/`hub_token`: con ellos el Trainer publica
       `output_dir` (checkpoints incluidos) en cada guardado y escribe el token
       dentro de `training_args.bin`, que también sube. La publicación la hace
@@ -253,7 +256,12 @@ def build_sft_config_kwargs(
         "gradient_accumulation_steps": int(train_cfg.get("gradient_accumulation_steps", 16)),
         "learning_rate": float(train_cfg.get("learning_rate", 2e-4)),
         "lr_scheduler_type": train_cfg.get("lr_scheduler_type", "cosine"),
-        "warmup_ratio": float(train_cfg.get("warmup_ratio", 0.03)),
+        # transformers 5 fundió `warmup_ratio` en `warmup_steps`: un entero son
+        # pasos exactos y un float en [0, 1) la proporción del total, que es lo
+        # que `warmup_ratio` significaba. `warmup_ratio` ya no es un campo de
+        # TrainingArguments y, al ser un dataclass, pasarlo es un TypeError. La
+        # clave de configuración conserva su nombre para no romper los YAML.
+        "warmup_steps": float(train_cfg.get("warmup_ratio", 0.03)),
         "weight_decay": float(train_cfg.get("weight_decay", 0.0)),
         "max_grad_norm": float(train_cfg.get("max_grad_norm", 0.3)),
         "optim": train_cfg.get("optim", "paged_adamw_8bit"),
@@ -275,7 +283,6 @@ def build_sft_config_kwargs(
         "completion_only_loss": True,
         "dataset_num_proc": int(cfg.get("dataset", {}).get("dataset_num_proc", 1)),
         "dataloader_num_workers": 0,
-        "save_safetensors": True,
         "torch_empty_cache_steps": train_cfg.get("torch_empty_cache_steps", None),
         "push_to_hub": False,
     }

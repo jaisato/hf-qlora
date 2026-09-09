@@ -627,12 +627,47 @@ make test RUNNER=
 
 | Fichero | Qué es |
 |---------|--------|
-| `requirements.txt` | Dependencias de ejecución con cotas (`transformers<5`, `trl<1`, ...). |
+| `requirements.txt` | Dependencias de ejecución con cotas (`transformers>=5.10,<6`, `datasets>=5.0.1,<6`, `trl<1`, `huggingface_hub>=1.5,<2`, ...). |
 | `requirements.lock` | Resolución exacta de las anteriores para Python 3.10/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
-| `requirements-torch.txt` | Versión de torch. Se instala aparte con el wheel de la plataforma (cu128 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
+| `requirements-torch.txt` | Versión de torch (2.13.0). Se instala aparte con el wheel de la plataforma (cu128 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
 | `requirements-dev.txt` | Herramientas (pytest, ruff, mypy, pip-audit, uv) y las dependencias ligeras que importan los tests. |
 
 Para actualizar dependencias: edita las cotas en `requirements.txt`, ejecuta `make lock` y revisa el diff de `requirements.lock`.
+
+El lock no lleva torch ni las librerías CUDA que arrastra: dependen del wheel
+que se instale, y fijar las del wheel genérico de PyPI chocaría con el de
+cu128 (y en CI, sobre el wheel cpu, descargaría gigas de cuBLAS y cuDNN que
+nada usa). `scripts/lock.sh` las excluye por nombre en sus dos generaciones
+(`nvidia-*-cu12` y `triton` hasta torch 2.8; `cuda-toolkit`, `cuda-bindings`
+y `nvidia-*` con o sin sufijo `-cu13` desde 2.9), y
+`tests/test_project_layout.py` falla si el lock vuelve a emitir alguna.
+
+#### Migración a transformers 5
+
+Las cotas anteriores (`transformers<5`, `datasets<5`, `huggingface_hub<1`)
+arrastraban cinco avisos de seguridad sin arreglo dentro de esas ramas
+(PYSEC-2026-2288/2289/2290 y CVE-2026-9856 en transformers, PYSEC-2026-3716 en
+datasets), que `scripts/audit.sh` tenía que aceptar uno a uno. El suelo que
+los cierra todos es transformers 5.10 y datasets 5.0.1. Lo que cambió en el
+código al subir de rama mayor, por si mantienes un fork con la 4.x:
+
+- `warmup_ratio` desaparece de `TrainingArguments`: la proporción del YAML
+  (`training.warmup_ratio`, que conserva su nombre) viaja a `SFTConfig` como
+  `warmup_steps` en coma flotante dentro de `[0, 1)`, que la 5 interpreta como
+  proporción.
+- `save_safetensors` desaparece (safetensors es el único formato de guardado).
+- `torch_dtype` pasa a `dtype` en `from_pretrained` (ya estaba hecho).
+- transformers 5 exige `huggingface_hub` 1.x; lo que este kit importa de él
+  (`create_repo`, `upload_folder`, `update_repo_settings`) no cambia.
+
+torch pasa a 2.13.0, la versión que `peft`/`trl` de esa generación piden. El
+job `heavy-cpu` de CI instala ese torch desde el índice `cpu` y ejecuta
+`tests/heavy` con la pila real, así que es quien comprueba que los argumentos
+de `SFTConfig` siguen siendo los que trl acepta. El wheel `cu128` de 2.13.0
+no se ha podido comprobar desde este entorno (el índice de PyTorch no era
+accesible); si en tu máquina `docker compose build` no lo encuentra, pasa otro
+índice o imagen base con los `build args` `PYTORCH_CUDA_INDEX` y `CUDA_IMAGE`
+del Dockerfile.
 
 ### CI
 

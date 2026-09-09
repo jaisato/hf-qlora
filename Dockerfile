@@ -14,7 +14,7 @@ FROM ${CUDA_IMAGE}
 
 # Debe coincidir con requirements-torch.txt: requirements.lock se resuelve
 # contra esa versión de torch.
-ARG TORCH_VERSION=2.7.0
+ARG TORCH_VERSION=2.13.0
 ARG PYTORCH_CUDA_INDEX=https://download.pytorch.org/whl/cu128
 
 # Usuario sin privilegios. Con el bind mount de docker-compose, lo que escribe

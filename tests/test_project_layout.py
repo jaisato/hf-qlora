@@ -34,17 +34,24 @@ class TestRequirements:
 
     def test_lock_does_not_carry_torch_or_its_cuda_libraries(self):
         """torch se instala aparte con el wheel de la plataforma; fijar aquí las
-        librerías CUDA del wheel genérico de PyPI chocaría con el de cu128."""
+        librerías CUDA del wheel genérico de PyPI chocaría con el de cu128.
+
+        Los nombres cambian con la generación de CUDA del wheel: nvidia-*-cu12 y
+        triton hasta torch 2.8; cuda-toolkit, cuda-bindings y nvidia-* sin
+        sufijo o con -cu13 desde 2.9. Se comprueba por prefijo para que un torch
+        nuevo con nombres nuevos no vuelva a colarlos sin que nadie lo vea.
+        """
         names = [line.split("==")[0].lower() for line in _requirement_lines(REPO_ROOT / "requirements.lock")]
         assert "torch" not in names
         assert "triton" not in names
-        assert not [n for n in names if n.startswith("nvidia-")]
+        assert not [n for n in names if n.startswith(("nvidia-", "cuda-"))]
 
     def test_lock_pins_the_verified_major_versions(self):
         pins = dict(line.split("==") for line in _requirement_lines(REPO_ROOT / "requirements.lock"))
-        assert pins["transformers"].startswith("4.")
+        assert pins["transformers"].startswith("5.")
+        assert pins["datasets"].startswith("5.")
         assert pins["trl"].startswith("0.")
-        assert pins["huggingface-hub"].startswith("0.")
+        assert pins["huggingface-hub"].startswith("1.")
 
     @pytest.mark.parametrize("name", ["requirements.txt", "requirements-dev.txt"])
     def test_every_requirement_has_an_upper_bound(self, name):

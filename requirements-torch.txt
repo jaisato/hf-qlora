@@ -5,4 +5,4 @@
 # restricción al compilar el lock, para que los pines del resto de paquetes
 # sean compatibles con la versión que de verdad se instala. Debe coincidir con
 # `ARG TORCH_VERSION` del Dockerfile y con `TORCH_VERSION` en docker-compose.yml.
-torch==2.7.0
+torch==2.13.0

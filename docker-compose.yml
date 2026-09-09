@@ -28,7 +28,7 @@ x-common: &common
     context: .
     args:
       # Debe coincidir con requirements-torch.txt.
-      TORCH_VERSION: "2.7.0"
+      TORCH_VERSION: "2.13.0"
       PYTORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu128"
       APP_UID: ${APP_UID:-1000}
       APP_GID: ${APP_GID:-1000}
