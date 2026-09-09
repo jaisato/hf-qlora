@@ -317,3 +317,53 @@ class TestStreamEndpoint:
             return app_module.generation_slot.locked()
 
         assert asyncio.run(scenario()) is False
+
+    def test_a_client_gone_mid_stream_stops_the_generation(self, client, app_module, monkeypatch):
+        """Con ASGI 2.4 starlette no escucha la desconexión aparte: la nota cuando
+        `send()` falla, y sale del bucle que consume el generador del cuerpo
+        dejándolo suspendido en su último `yield`.
+
+        El `finally` del generador -que para el hilo del modelo con `stop` y
+        suelta el turno- no corría hasta que el recolector de basura llegara a
+        él: el modelo seguía generando para nadie hasta `max_new_tokens`, y la
+        petición siguiente tomaba el turno para quedarse esperando detrás de
+        `_MODEL_IN_USE`. La respuesta cierra el generador antes de soltar el
+        turno, y el `finally` corre en ese momento.
+        """
+        import asyncio
+
+        from starlette.requests import ClientDisconnect
+
+        from api.schemas import GenerateRequest
+
+        captured: dict[str, threading.Event] = {}
+        real_stream_tokens = app_module.stream_tokens
+
+        def spying_stream_tokens(*args, stop, **kwargs):
+            captured["stop"] = stop
+            return real_stream_tokens(*args, stop=stop, **kwargs)
+
+        monkeypatch.setattr(app_module, "stream_tokens", spying_stream_tokens)
+
+        async def scenario() -> bool:
+            app_module.generation_slot = asyncio.Semaphore(1)
+            response = await app_module.generate_stream(GenerateRequest(prompt="hola", max_new_tokens=64))
+            sent: list[dict[str, object]] = []
+
+            async def send(message):
+                sent.append(message)
+                # Las cabeceras y el primer evento (los metadatos) llegan; el
+                # primer trozo de texto ya no: el cliente se ha ido.
+                if len(sent) > 2:
+                    raise OSError("connection reset by peer")
+
+            async def receive():
+                return {"type": "http.disconnect"}
+
+            with pytest.raises(ClientDisconnect):
+                await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+
+            return app_module.generation_slot.locked()
+
+        assert asyncio.run(scenario()) is False
+        assert captured["stop"].is_set(), "el generador del cuerpo no se cerró: el modelo sigue generando para nadie"

@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
@@ -370,6 +370,17 @@ class LeasedStreamingResponse(StreamingResponse):
     petición posterior de generación respondía 503 hasta reiniciar el proceso.
     Soltarlo al terminar la respuesta, sea como sea que termine, cierra ese
     hueco; el generador lo sigue soltando antes cuando sí llega a correr.
+
+    Y cierra el generador del cuerpo antes de soltar el turno. Con ASGI 2.4
+    starlette no escucha la desconexión aparte: la nota cuando `send()` falla,
+    y sale del bucle que consume el generador dejándolo suspendido en su
+    último `yield`. El `finally` del generador -que para el hilo del modelo
+    con `stop` y suelta el turno- no corría hasta que el recolector de basura
+    llegara a él, así que el modelo seguía generando para nadie hasta
+    `max_new_tokens`, y la petición siguiente tomaba el turno para quedarse
+    esperando detrás de `_MODEL_IN_USE`. `aclose()` lanza GeneratorExit en ese
+    `yield` y el `finally` corre en ese momento; sobre un generador ya
+    terminado, o en el que nunca se entró, no hace nada.
     """
 
     def __init__(self, *args: Any, lease: GenerationLease, **kwargs: Any) -> None:
@@ -380,7 +391,14 @@ class LeasedStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.lease.release()
+            try:
+                await self._close_body()
+            finally:
+                self.lease.release()
+
+    async def _close_body(self) -> None:
+        if isinstance(self.body_iterator, AsyncGenerator):
+            await self.body_iterator.aclose()
 
 
 @app.post("/generate", response_model=GenerateResponse)
