@@ -77,22 +77,8 @@ jobs:
           path: coverage.xml
           retention-days: 7
 
-  audit:
-    name: pip-audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - name: Install dev requirements
-        run: python -m pip install -r requirements-dev.txt
-      - name: pip-audit (runtime lock + dev requirements)
-        # Los avisos aceptados, con su justificación, están en scripts/audit.sh.
-        run: ./scripts/audit.sh
+  # La auditoría de dependencias (pip-audit) vive en audit.yml: corre aquí en
+  # cada push y además cada semana por programación.
 
   heavy-cpu:
     name: heavy (real trl/transformers/peft on CPU)

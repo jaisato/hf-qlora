@@ -676,10 +676,11 @@ del Dockerfile.
 
 - **lint**: `ruff check`, `ruff format --check`, `mypy src api`, `hadolint` sobre el Dockerfile y `actionlint` sobre los workflows.
 - **test**: la suite ligera con cobertura mínima del 80 % en Python 3.10, 3.11 y 3.12.
-- **audit**: `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (los avisos aceptados, con su motivo, están en `scripts/audit.sh`).
 - **heavy-cpu**: instala torch CPU y la pila real (trl, transformers, peft, datasets) desde el lock y ejecuta `tests/heavy`, que con un modelo diminuto construye el `SFTConfig` real con los argumentos de `src/train.py`, normaliza `data/*.jsonl` con `datasets` y recorre carga, generación, streaming (`TextIteratorStreamer` y el criterio de parada), evaluación (pérdida con etiquetas enmascaradas), inferencia por lotes (relleno a la izquierda real), fusión y los endpoints de la API. Es el único sitio que puede detectar un argumento que trl no acepta, o que la pila deje de admitir algo de lo que dependen esas rutas.
 
 No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Dockerfile se valida con hadolint.
+
+`.github/workflows/audit.yml` ejecuta `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (`scripts/audit.sh`, donde viven los avisos aceptados con su motivo). Corre en cada push y pull request y, además, cada lunes por programación: un aviso publicado contra una versión que el lock ya fija llega sin ningún commit, y sólo una ejecución programada lo pone en rojo. GitHub desactiva los workflows programados tras 60 días sin commits y avisa por correo; se reactivan desde la pestaña Actions.
 
 ## Estructura
 
