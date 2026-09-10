@@ -20,7 +20,10 @@ transformers>=5.10.0,<6.0.0
 # datasets <= 5.0.0: PYSEC-2026-3716, path traversal por `file_name` en los
 # builders de carpeta. Corregido en 5.0.1.
 datasets>=5.0.1,<6.0.0
-accelerate>=1.7.0,<2.0.0
+# accelerate < 1.15.0: CVE-2026-69112, path traversal por entradas `weight_map`
+# sin sanear en el índice de un checkpoint fragmentado (load_checkpoint_in_model
+# y load_checkpoint_and_dispatch). Corregido en 1.15.0.
+accelerate>=1.15.0,<2.0.0
 # peft y trl: el primer rango de cada uno que resuelve contra transformers 5.x.
 peft>=0.20.0,<1.0.0
 trl>=0.29.0,<1.0.0
