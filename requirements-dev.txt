@@ -16,7 +16,17 @@ uv>=0.5.0,<1.0.0
 pyyaml>=6.0.2,<7.0.0
 pydantic>=2.10.0,<3.0.0
 fastapi>=0.115.0,<1.0.0
+# httpx 0.x no es opcional: huggingface_hub 1.x lo importa directamente
+# (huggingface_hub/utils/__init__.py), así que quitarlo rompe la recogida de
+# tests/test_hub.py, tests/test_push_to_hub.py y tests/test_train_helpers.py con
+# ModuleNotFoundError.
 httpx>=0.28.0,<1.0.0
+# httpx2 sí es para el TestClient de Starlette. Con sólo httpx instalado avisa
+# en cada ejecución: "Using `httpx` with `starlette.testclient` is deprecated;
+# install `httpx2` instead". Starlette lo prefiere cuando está presente, así que
+# los dos conviven: httpx2 para el cliente de pruebas, httpx para
+# huggingface_hub. El aviso desaparece y los 652 tests siguen pasando.
+httpx2>=2.12.0,<3.0.0
 # Misma rama mayor que en requirements.txt: el job heavy-cpu de CI y el
 # Dockerfile instalan este fichero junto al lock, y una cota <1 aquí contra el
 # huggingface-hub 1.x que transformers 5 exige es una ResolutionImpossible.
