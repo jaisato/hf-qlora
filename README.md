@@ -168,6 +168,11 @@ Después de entrenar:
 docker compose up api
 ```
 
+El puerto 8000 se publica en `127.0.0.1`, así que sólo responde desde esta máquina (con
+Docker Desktop en WSL2, también desde el `localhost` de Windows). Para llegar desde otro
+equipo de la red, o si con Docker Engine dentro de WSL2 Windows no ve `localhost:8000`,
+`BIND_ADDRESS=0.0.0.0 docker compose up api` (o la misma variable en `.env`).
+
 Prueba:
 
 ```bash

@@ -76,7 +76,9 @@ services:
     <<: *common
     gpus: all
     ports:
-      - "8000:8000"
+      # Publicado en BIND_ADDRESS, 127.0.0.1 por defecto: sólo esta máquina.
+      # BIND_ADDRESS=0.0.0.0 (en .env o en la shell) lo abre a la red.
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
     environment:
       # Merged back in: this block replaces the inherited one.
       <<: *cache-env
