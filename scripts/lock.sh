@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Regenera requirements.lock a partir de requirements.txt.
 #
-# torch se instala fuera del lock con el wheel de la plataforma (cu128 en el
+# torch se instala fuera del lock con el wheel de la plataforma (cu129 en el
 # Dockerfile, cpu en CI), así que ni torch ni las librerías CUDA que arrastra
 # se emiten: sus versiones dependen del wheel de torch que se instale y
 # fijarlas aquí con las del wheel genérico de PyPI entraría en conflicto con el
-# de cu128 (y en CI, sobre el wheel cpu, descargaría gigas de cuBLAS y cuDNN
+# de cu129 (y en CI, sobre el wheel cpu, descargaría gigas de cuBLAS y cuDNN
 # que nada usa). La versión de torch sí se usa como restricción
 # (requirements-torch.txt) para que el resto de pines sea compatible con ella.
 #

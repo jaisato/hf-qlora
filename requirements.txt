@@ -1,7 +1,7 @@
 # Dependencias de ejecución (entrenamiento, inferencia y API).
 #
 # torch NO va aquí: se instala aparte con el wheel adecuado a la plataforma
-# (Dockerfile: índice cu128; CI heavy-cpu: índice cpu). Su versión se fija en
+# (Dockerfile: índice cu129; CI heavy-cpu: índice cpu). Su versión se fija en
 # `requirements-torch.txt`, que el lock usa como restricción.
 #
 # Las cotas superiores excluyen las ramas mayores que aún no se han verificado
