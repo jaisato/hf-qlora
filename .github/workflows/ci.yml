@@ -1,3 +1,8 @@
+# CI: ruff, mypy y la suite ligera de pytest con cobertura los ejecuta el
+# workflow reutilizable python-ci de jaisato/.github. Aquí quedan las entradas
+# que diferencian a este repositorio y lo que el reutilizable no cubre:
+# hadolint + actionlint y la suite pesada contra la pila real en CPU. La
+# auditoría de dependencias sigue en audit.yml (allí se explica por qué).
 name: ci
 
 on:
@@ -12,6 +17,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Sólo para los jobs de este fichero: `env` no llega al workflow reutilizable.
+# La suite ligera no las necesita (no instala la pila de HF); la pesada sí.
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -20,73 +27,62 @@ env:
   WANDB_MODE: "disabled"
 
 jobs:
-  lint:
-    name: ruff + mypy + hadolint + actionlint
+  python:
+    name: Python
+    uses: jaisato/.github/.github/workflows/python-ci.yml@main
+    with:
+      python-versions: '["3.10", "3.11", "3.12"]'
+      # ruff y mypy en 3.12, como el job de lint anterior.
+      tools-python-version: "3.12"
+      # Sin torch ni la pila de ML: la suite ligera los sustituye por dobles
+      # (tests/conftest.py). Lo que sí importa de verdad -pydantic, fastapi,
+      # huggingface_hub, pyyaml, rich- viene en requirements-dev.txt, junto con
+      # las versiones de ruff, mypy, pytest y pytest-cov. El comando va
+      # explícito: el valor por defecto (`pip install -e ".[dev]"`) instala aquí
+      # un paquete vacío, porque pyproject.toml sólo configura herramientas, y
+      # los tests no encontrarían sus dependencias.
+      install-command: pip install -r requirements-dev.txt
+      cache-dependency-path: requirements-dev.txt
+      ruff-paths: .
+      ruff-format: true
+      run-mypy: true
+      mypy-paths: src api
+      # `--cov` sin valor mide lo que fija [tool.coverage.run] en pyproject.toml
+      # (`source = ["src", "api"]`), lo mismo que `--cov=src --cov=api`.
+      coverage-min: 80
+      extra-test-args: -q
+      run-pip-audit: false
+
+  repo-checks:
+    name: hadolint + actionlint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - name: Install dev requirements
-        run: python -m pip install -r requirements-dev.txt
-      - name: ruff check
-        run: ruff check .
-      - name: ruff format
-        run: ruff format --check .
-      - name: mypy
-        run: mypy src api
+          persist-credentials: false
       - name: hadolint (Dockerfile)
         # No se hace `docker build`: la imagen CUDA pesa demasiado para los
         # runners de GitHub. hadolint valida el Dockerfile estáticamente.
-        uses: hadolint/hadolint-action@v3.1.0
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
         with:
           dockerfile: Dockerfile
       - name: actionlint (workflows)
-        run: docker run --rm -v "${PWD}:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
-
-  test:
-    name: pytest (light, py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - name: Install dev requirements
-        # Sin torch ni la pila de ML: la suite ligera los sustituye por dobles
-        # (tests/conftest.py). Lo que sí importa de verdad -pydantic, fastapi,
-        # huggingface_hub, pyyaml, rich- viene en requirements-dev.txt.
-        run: python -m pip install -r requirements-dev.txt
-      - name: pytest with coverage
-        run: pytest -q --cov=src --cov=api --cov-report=term-missing --cov-report=xml --cov-fail-under=80
-      - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.12'
-        with:
-          name: coverage-xml
-          path: coverage.xml
-          retention-days: 7
-
-  # La auditoría de dependencias (pip-audit) vive en audit.yml: corre aquí en
-  # cada push y además cada semana por programación.
+        # La imagen va anclada por digest, como las acciones por SHA.
+        run: >-
+          docker run --rm -v "${PWD}:/repo" --workdir /repo
+          rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
+          -color
 
   heavy-cpu:
     name: heavy (real trl/transformers/peft on CPU)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           # La misma versión de Python que la imagen (Ubuntu 22.04).
           python-version: "3.10"

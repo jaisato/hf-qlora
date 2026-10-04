@@ -8,6 +8,13 @@ name: Dependency audit
 #
 # GitHub desactiva los workflows programados en un repositorio sin commits
 # durante 60 días y avisa por correo; se reactivan desde la pestaña Actions.
+#
+# No usa el job de pip-audit del workflow reutilizable (ci.yml lo llama con
+# run-pip-audit: false): aquél hace una sola pasada de pip-audit, y ésta son
+# dos -el lock con --no-deps, para no resolver torch y sus librerías CUDA, y
+# requirements-dev.txt resuelto- con la lista de avisos aceptados que comparte
+# con `make audit`. Además, llamar al reutilizable desde la ejecución semanal
+# arrastraría también su lint y sus tests.
 on:
   push:
   pull_request:
@@ -31,8 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
           cache: pip
