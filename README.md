@@ -664,14 +664,14 @@ make test RUNNER=
 |---------|--------|
 | `requirements.txt` | Dependencias de ejecución con cotas (`transformers>=5.10,<6`, `datasets>=5.0.1,<6`, `trl<1`, `huggingface_hub>=1.5,<2`, ...). |
 | `requirements.lock` | Resolución exacta de las anteriores para Python 3.10/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
-| `requirements-torch.txt` | Versión de torch (2.13.0). Se instala aparte con el wheel de la plataforma (cu128 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
+| `requirements-torch.txt` | Versión de torch (2.13.0). Se instala aparte con el wheel de la plataforma (cu129 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
 | `requirements-dev.txt` | Herramientas (pytest, ruff, mypy, pip-audit, uv) y las dependencias ligeras que importan los tests. |
 
 Para actualizar dependencias: edita las cotas en `requirements.txt`, ejecuta `make lock` y revisa el diff de `requirements.lock`.
 
 El lock no lleva torch ni las librerías CUDA que arrastra: dependen del wheel
 que se instale, y fijar las del wheel genérico de PyPI chocaría con el de
-cu128 (y en CI, sobre el wheel cpu, descargaría gigas de cuBLAS y cuDNN que
+cu129 (y en CI, sobre el wheel cpu, descargaría gigas de cuBLAS y cuDNN que
 nada usa). `scripts/lock.sh` las excluye por nombre en sus dos generaciones
 (`nvidia-*-cu12` y `triton` hasta torch 2.8; `cuda-toolkit`, `cuda-bindings`
 y `nvidia-*` con o sin sufijo `-cu13` desde 2.9), y
@@ -699,11 +699,11 @@ código al subir de rama mayor, por si mantienes un fork con la 4.x:
 torch pasa a 2.13.0, la versión que `peft`/`trl` de esa generación piden. El
 job `heavy-cpu` de CI instala ese torch desde el índice `cpu` y ejecuta
 `tests/heavy` con la pila real, así que es quien comprueba que los argumentos
-de `SFTConfig` siguen siendo los que trl acepta. El wheel `cu128` de 2.13.0
-no se ha podido comprobar desde este entorno (el índice de PyTorch no era
-accesible); si en tu máquina `docker compose build` no lo encuentra, pasa otro
-índice o imagen base con los `build args` `PYTORCH_CUDA_INDEX` y `CUDA_IMAGE`
-del Dockerfile.
+de `SFTConfig` siguen siendo los que trl acepta. El índice `cu128` de PyTorch
+no publica torch posterior a 2.11.0, así que el Dockerfile usa `cu129`, que sí
+tiene 2.13.0 (comprobado el 2026-10-04 en https://download.pytorch.org/whl/cu129/torch/).
+Para otro índice o imagen base, usa los `build args` `PYTORCH_CUDA_INDEX` y
+`CUDA_IMAGE` del Dockerfile.
 
 ### CI
 

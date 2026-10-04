@@ -1,7 +1,7 @@
 # Versión de torch con la que se resuelve `requirements.lock`.
 #
 # torch se instala fuera del lock porque el wheel depende de la plataforma
-# (cu128 en el Dockerfile, cpu en CI). Este fichero sólo actúa como
+# (cu129 en el Dockerfile, cpu en CI). Este fichero sólo actúa como
 # restricción al compilar el lock, para que los pines del resto de paquetes
 # sean compatibles con la versión que de verdad se instala. Debe coincidir con
 # `ARG TORCH_VERSION` del Dockerfile y con `TORCH_VERSION` en docker-compose.yml.
