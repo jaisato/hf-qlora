@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
 import os
@@ -14,10 +15,12 @@ from typing import Any, Literal
 
 import anyio
 import torch
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
@@ -158,6 +161,46 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+
+def _configured_api_key() -> str | None:
+    """La clave que exige la API, o None si se sirve sin autenticación.
+
+    Se lee en cada petición, no al importar, para que un despliegue -o un
+    test- la cambie sin recargar el módulo.
+    """
+    value = os.getenv("API_KEY", "").strip()
+    return value or None
+
+
+def require_api_key(request: Request) -> None:
+    """Exige `Authorization: Bearer <API_KEY>` cuando `API_KEY` está definida.
+
+    Sin `API_KEY` la API sigue abierta, como siempre: el puerto se publica en
+    127.0.0.1. Pero el README documenta `BIND_ADDRESS=0.0.0.0` para llegar
+    desde otro equipo, y entonces cualquiera en la red podía ocupar la GPU con
+    peticiones de 4096 tokens sin más credencial que conocer la IP. La
+    cabecera es la que ya mandan los clientes de OpenAI con su `api_key`, así
+    que activarla no exige cambiar ningún cliente salvo darle la clave.
+
+    Va como dependencia de la ruta: FastAPI la resuelve antes de validar el
+    cuerpo, así que sin clave la respuesta es 401 y no un 422 que describe el
+    esquema a quien no debería verlo. `/health` queda fuera a propósito: lo
+    consulta el healthcheck de compose, que no lleva credenciales.
+    """
+    expected = _configured_api_key()
+    if expected is None:
+        return
+
+    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+    # compare_digest: el tiempo de la comparación no dice cuántos caracteres
+    # del principio coinciden.
+    if scheme.lower() != "bearer" or not hmac.compare_digest(credentials.strip().encode(), expected.encode()):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Falta la clave de la API o no es válida: envía Authorization: Bearer <API_KEY>.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def _model_loaded() -> bool:
@@ -402,7 +445,7 @@ class LeasedStreamingResponse(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-@app.post("/generate", response_model=GenerateResponse)
+@app.post("/generate", response_model=GenerateResponse, dependencies=[Depends(require_api_key)])
 async def generate(req: GenerateRequest) -> GenerateResponse:
     _require_model()
     system_prompt, conversation = _conversation_from(req)
@@ -597,7 +640,7 @@ async def _stream_generation(
         lease.release()
 
 
-@app.post("/generate/stream")
+@app.post("/generate/stream", dependencies=[Depends(require_api_key)])
 async def generate_stream(req: GenerateRequest) -> StreamingResponse:
     """Igual que `/generate`, pero devolviendo el texto según se genera (SSE).
 
@@ -651,7 +694,12 @@ def _openai_error(status: int, message: str, headers: Mapping[str, str] | None =
     FastAPI devuelve `{"detail": ...}`, que esos clientes no saben leer: se
     quedan sin mensaje y enseñan un error genérico.
     """
-    kind = {400: "invalid_request_error", 422: "invalid_request_error", 503: "server_error"}.get(status, "api_error")
+    kind = {
+        400: "invalid_request_error",
+        401: "invalid_request_error",
+        422: "invalid_request_error",
+        503: "server_error",
+    }.get(status, "api_error")
     return JSONResponse(
         status_code=status,
         content={"error": {"message": message, "type": kind, "code": status}},
@@ -663,6 +711,21 @@ def _openai_error(status: int, message: str, headers: Mapping[str, str] | None =
 # la ruta es una sola hoy, y añadir /v1/completions no debería requerir
 # acordarse de esto.
 OPENAI_PREFIX = "/v1/"
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    """El sobre de OpenAI para los errores HTTP que no pasan por el endpoint.
+
+    El endpoint de /v1 traduce él mismo los suyos, pero un 401 de
+    `require_api_key` se lanza antes de entrar en él y llegaba como
+    `{"detail": ...}`, que un cliente de OpenAI no sabe leer. Fuera de /v1,
+    el manejador de siempre.
+    """
+    if not request.url.path.startswith(OPENAI_PREFIX):
+        return await http_exception_handler(request, exc)
+
+    return _openai_error(exc.status_code, str(exc.detail), exc.headers)
 
 
 @app.exception_handler(RequestValidationError)
@@ -797,7 +860,7 @@ async def _stream_chat_completion(
         lease.release()
 
 
-@app.post("/v1/chat/completions", response_model=None)
+@app.post("/v1/chat/completions", response_model=None, dependencies=[Depends(require_api_key)])
 async def chat_completions(body: ChatCompletionRequest) -> Any:
     """Endpoint compatible con OpenAI, con y sin `stream`."""
     req = body.to_generate_request()
