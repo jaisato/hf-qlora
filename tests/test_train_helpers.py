@@ -340,13 +340,6 @@ class TestModelCard:
         assert ml_stubs.calls["SFTTrainer"] == [], "ni se llegó a construir el entrenador"
 
 
-@pytest.fixture
-def clean_training_env(monkeypatch):
-    for name in ("WANDB_MODE", "WANDB_PROJECT", "TOKENIZERS_PARALLELISM", "PYTORCH_CUDA_ALLOC_CONF", "HF_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv("HF_HUB_REPO_ID", raising=False)
-
-
 class TestMainWithoutPublishing:
     def test_end_to_end_with_stubs(self, ml_stubs, tmp_path, clean_training_env):
         config = write_config(tmp_path)

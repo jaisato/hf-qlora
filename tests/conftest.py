@@ -11,6 +11,32 @@ from fastapi.testclient import TestClient
 
 from tests.fakes import MLStubs, wait_until_loaded
 
+# Las variables de entorno de `src.train.main()`: escribe las cuatro primeras
+# con `os.environ.setdefault` y lee las tres últimas, que en la máquina de quien
+# ejecuta la suite (o en el contenedor, que carga .env) pueden traer valor.
+TRAINING_ENV = (
+    "WANDB_MODE",
+    "WANDB_PROJECT",
+    "TOKENIZERS_PARALLELISM",
+    "PYTORCH_CUDA_ALLOC_CONF",
+    "HF_TOKEN",
+    "HF_HUB_REPO_ID",
+    "HF_HUB_PRIVATE",
+)
+
+
+@pytest.fixture
+def clean_training_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sin esas variables durante el test, y como estaban al acabar.
+
+    `delenv` sola no registra nada si la variable no existía, y lo que `main()`
+    escribe después se quedaría para el resto de la suite; `setenv` antes
+    guarda el estado original, que `monkeypatch` restaura al terminar.
+    """
+    for name in TRAINING_ENV:
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
 
 @pytest.fixture
 def stub_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., MLStubs]:

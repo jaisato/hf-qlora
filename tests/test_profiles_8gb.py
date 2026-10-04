@@ -14,21 +14,22 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 from typing import Any
 
 import pytest
+import yaml
 
 from src.config import load_config, load_train_config
+from src.model_card import adapter_card_values
 from tests.fakes import REPO_ROOT, write_config
 
 CONFIGS = REPO_ROOT / "configs"
 
-# Lo que `src.train.main()` fija con `os.environ.setdefault`.
-TRAINING_ENV = ("WANDB_MODE", "WANDB_PROJECT", "TOKENIZERS_PARALLELISM", "PYTORCH_CUDA_ALLOC_CONF", "HF_TOKEN")
-
-# Valores de qlora-rtx8gb (configs/rtx8gb_*.yaml) que determinan la memoria,
-# con el nombre que tienen en el esquema de este repo. `auto_slim` es como la
-# fuente llamaba a q_proj + v_proj.
+# Lo que cambia de un perfil a otro. De qlora-rtx8gb (configs/rtx8gb_*.yaml),
+# con el nombre que tiene en el esquema de este repo, lo que determina la
+# memoria; de este kit, `run_name` y la licencia del modelo base para la card
+# (`hub.license`, con el identificador que usa el Hub).
 PORTED: dict[str, dict[str, Any]] = {
     "llama32_3b_8gb.yaml": {
         "source": "rtx8gb_llama3_2_3b.yaml",
@@ -37,6 +38,8 @@ PORTED: dict[str, dict[str, Any]] = {
         "gradient_accumulation_steps": 8,
         "r": 16,
         "alpha": 32,
+        "run_name": "llama32-3b-qlora-8gb",
+        "license": "llama3.2",
     },
     "llama7b_8gb_tight.yaml": {
         "source": "rtx8gb_llama7b_tight.yaml",
@@ -47,6 +50,8 @@ PORTED: dict[str, dict[str, Any]] = {
         "gradient_accumulation_steps": 16,
         "r": 8,
         "alpha": 16,
+        "run_name": "llama7b-qlora-8gb-tight",
+        "license": "llama2",
     },
 }
 
@@ -55,19 +60,6 @@ PROFILES = sorted(PORTED)
 
 def _train() -> Any:
     return importlib.import_module("src.train")
-
-
-@pytest.fixture
-def clean_training_env(monkeypatch):
-    """Sin esas variables durante el test, y como estaban al acabar.
-
-    `delenv` sola no registra nada si la variable no existía, y lo que
-    `main()` escribe después se quedaría para el resto de la suite; `setenv`
-    antes guarda el estado original.
-    """
-    for name in TRAINING_ENV:
-        monkeypatch.setenv(name, "")
-        monkeypatch.delenv(name)
 
 
 def _sft_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +98,12 @@ class TestPortedProfiles:
         assert training.packing is False
 
     def test_the_schedule_of_the_source(self, name):
+        """800 pasos exactos, como la fuente; no es un tope.
+
+        Con `max_steps > 0` transformers ignora `num_train_epochs` y repite el
+        dataset hasta completar los pasos. El 1 se queda porque la fuente lo
+        trae, pero no tiene efecto: la card publica los pasos, no las épocas.
+        """
         training = load_train_config(CONFIGS / name).training
         assert training.learning_rate == pytest.approx(2e-4)
         assert training.lr_scheduler_type == "cosine"
@@ -130,19 +128,50 @@ class TestPortedProfiles:
         others = [load_train_config(path).training.output_dir for path in CONFIGS.glob("*.yaml") if path.name != name]
         assert output_dir not in others
 
-    def test_sft_config_receives_the_memory_levers(self, ml_stubs, name):
+    def test_sft_config_receives_the_whole_profile(self, ml_stubs, name):
+        """El diccionario entero, como con `LoraConfig`: un valor que no se nombra aquí no pasa."""
         expected = PORTED[name]
         kwargs = _sft_kwargs(load_config(CONFIGS / name))
-        assert kwargs["per_device_train_batch_size"] == 1
-        assert kwargs["gradient_accumulation_steps"] == expected["gradient_accumulation_steps"]
-        assert kwargs["max_length"] == expected["max_length"]
-        assert kwargs["optim"] == "paged_adamw_8bit"
-        assert kwargs["gradient_checkpointing"] is True
-        assert kwargs["gradient_checkpointing_kwargs"] == {"use_reentrant": False}
-        assert kwargs["max_steps"] == 800
-        assert kwargs["warmup_steps"] == pytest.approx(0.03)
-        assert kwargs["max_grad_norm"] == pytest.approx(0.3)
-        assert kwargs["packing"] is False
+        assert kwargs == {
+            # De la fuente.
+            "seed": 42,
+            "max_steps": 800,
+            "num_train_epochs": 1.0,  # sin efecto con max_steps > 0, como en la fuente
+            "per_device_train_batch_size": 1,
+            "per_device_eval_batch_size": 1,
+            "gradient_accumulation_steps": expected["gradient_accumulation_steps"],
+            "learning_rate": pytest.approx(2e-4),
+            "lr_scheduler_type": "cosine",
+            "warmup_steps": pytest.approx(0.03),  # warmup_ratio, con el nombre de transformers 5
+            "weight_decay": 0.0,
+            "max_grad_norm": pytest.approx(0.3),
+            "optim": "paged_adamw_8bit",
+            "gradient_checkpointing": True,
+            "gradient_checkpointing_kwargs": {"use_reentrant": False},
+            "logging_steps": 10,
+            "eval_steps": 100,
+            "save_strategy": "steps",
+            "save_steps": 100,
+            "save_total_limit": 3,
+            "max_length": expected["max_length"],
+            "completion_only_loss": True,  # train_on_inputs: false
+            # De este kit, igual en todos los perfiles; ver docs/PROFILES.md.
+            "run_name": expected["run_name"],
+            "data_seed": 42,
+            "logging_first_step": True,
+            "packing": False,
+            "dataset_num_proc": 1,
+            "dataloader_num_workers": 0,
+            "torch_empty_cache_steps": None,
+            "push_to_hub": False,
+            # Lo que `main()` decide según la GPU, el dataset y el registro.
+            "output_dir": "out",
+            "bf16": True,
+            "fp16": False,
+            "tf32": True,
+            "eval_strategy": "steps",
+            "report_to": "none",
+        }
 
     def test_lora_config_receives_the_adapter(self, ml_stubs, name):
         config = _train().build_peft_config(load_config(CONFIGS / name)["lora"])
@@ -154,6 +183,12 @@ class TestPortedProfiles:
             "task_type": "CAUSAL_LM",
             "target_modules": ["q_proj", "v_proj"],
         }
+
+    def test_the_card_tells_what_runs_and_under_which_license(self, name):
+        """Los pasos que se dan, no un «Épocas: 1» que transformers ignora."""
+        values = adapter_card_values(load_config(CONFIGS / name))
+        assert values["training_duration"] == "800 pasos de optimizador"
+        assert values["license_metadata"] == f"license: {PORTED[name]['license']}"
 
     def test_the_base_model_is_loaded_in_nf4_on_gpu_zero(self, stub_factory, name):
         stubs = stub_factory(cuda=True, bf16=True)
@@ -195,6 +230,35 @@ class TestPortedProfiles:
         # La fuente fijaba además max_split_size_mb:128; ver docs/PROFILES.md.
         assert os.environ["PYTORCH_CUDA_ALLOC_CONF"] == "expandable_segments:True"
 
+        card = (tmp_path / "out" / "final_adapter" / "README.md").read_text(encoding="utf-8")
+        assert yaml.safe_load(card.split("---")[1])["license"] == PORTED[name]["license"]
+        assert "- Duración: `800 pasos de optimizador`" in card
+
+
+# Los sufijos con los que los repos del Hub marcan un modelo ajustado para
+# conversar: `-Instruct` (Qwen, Llama 3), `-chat` (Llama 2) e `-it` (Gemma).
+_CHAT_MODEL = re.compile(r"instruct|chat|-it\b")
+
+
+def _looks_like_a_chat_model(model_id: str) -> bool:
+    return bool(_CHAT_MODEL.search(model_id.lower()))
+
+
+@pytest.mark.parametrize(
+    ("model_id", "is_chat"),
+    [
+        ("Qwen/Qwen2.5-1.5B-Instruct", True),
+        ("meta-llama/Llama-2-7b-chat-hf", True),
+        ("google/gemma-2-2b-it", True),
+        ("google/gemma-3-1b-it-qat-q4_0-unquantized", True),
+        ("meta-llama/Llama-2-7b-hf", False),
+        ("Qwen/Qwen2.5-1.5B", False),
+        ("google/gemma-2-2b", False),
+    ],
+)
+def test_the_name_check_knows_the_usual_suffixes(model_id, is_chat):
+    assert _looks_like_a_chat_model(model_id) is is_chat
+
 
 @pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
 def test_every_profile_trains_a_model_with_a_chat_template(path):
@@ -204,8 +268,8 @@ def test_every_profile_trains_a_model_with_a_chat_template(path):
     aplica la plantilla de chat del tokenizador; la inferencia, la evaluación y
     la API hacen lo mismo. Un modelo base sin plantilla (el `Llama-2-7b-hf` del
     perfil 7B de la fuente) falla al preparar el dataset, así que los perfiles
-    usan variantes instruct/chat. Es una comprobación por nombre: no hay red en
-    esta suite para mirar el `tokenizer_config.json`.
+    usan variantes instruct/chat/it. Es una comprobación por nombre: no hay red
+    en esta suite para mirar el `tokenizer_config.json`.
     """
-    model_id = load_train_config(path).model.base_model_id.lower()
-    assert "instruct" in model_id or "chat" in model_id, model_id
+    model_id = load_train_config(path).model.base_model_id
+    assert _looks_like_a_chat_model(model_id), model_id
