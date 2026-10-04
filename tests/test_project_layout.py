@@ -145,6 +145,13 @@ class TestDocumentation:
         for target in phony.group(1).split():
             assert re.search(rf"make {re.escape(target)}\b", readme), f"make {target} no aparece en README.md"
 
+    @pytest.mark.parametrize("doc", ["README.md", "docs/PROFILES.md"])
+    def test_every_profile_is_in_the_profiles_tables(self, doc):
+        """Un YAML nuevo en configs/ sin fila en las tablas de perfiles es un perfil sin documentar."""
+        text = (REPO_ROOT / doc).read_text(encoding="utf-8")
+        for path in sorted((REPO_ROOT / "configs").glob("*.yaml")):
+            assert re.search(rf"^\| `{re.escape(path.name)}` \|", text, re.MULTILINE), f"{path.name} no está en {doc}"
+
     def test_dvc_and_the_old_conftest_are_gone(self):
         assert not (REPO_ROOT / "dvc.yaml").exists()
         assert not (REPO_ROOT / "conftest.py").exists()

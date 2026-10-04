@@ -11,6 +11,7 @@ Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU N
 - Modelo por defecto: `Qwen/Qwen2.5-1.5B-Instruct`.
 - Perfil rápido: `Qwen/Qwen2.5-0.5B-Instruct`.
 - Perfil experimental: `Qwen/Qwen2.5-3B-Instruct`.
+- Perfiles Llama para 8 GB portados de `qlora-rtx8gb`: `meta-llama/Llama-3.2-3B-Instruct` y `meta-llama/Llama-2-7b-chat-hf` (ver [Perfiles](#perfiles)).
 - Docker GPU para WSL2 Ubuntu (imagen con usuario sin privilegios).
 - Dataset local JSONL de ejemplo.
 - Entrenamiento con W&B offline por defecto.
@@ -70,7 +71,7 @@ cp .env.example .env
 nano .env
 ```
 
-El `.env` es opcional: sin él todo funciona salvo publicar en el Hub y usar W&B online. Si vas a publicar, pon tu token de Hugging Face:
+El `.env` es opcional: sin él todo funciona salvo publicar en el Hub, descargar modelos con acceso restringido (los perfiles `llama*`, que además piden aceptar la licencia en la página del modelo) y usar W&B online. Si vas a publicar, pon tu token de Hugging Face:
 
 ```env
 HF_TOKEN=hf_xxx
@@ -140,6 +141,35 @@ es reanudar 450 pasos atrás sin que nada lo diga. También vale la ruta concret
 de un checkpoint, o `training.resume_from_checkpoint: auto` en el YAML. Si no
 hay ninguno -o la ruta no existe- falla al instante, antes de descargar el
 modelo y preparar el dataset.
+
+## Perfiles
+
+Todos los YAML de `configs/` están pensados para 8 GB de VRAM. Se elige uno
+con `CONFIG`:
+
+```bash
+make train CONFIG=configs/llama32_3b_8gb.yaml
+```
+
+| Perfil | Modelo base | `max_length` | LoRA | VRAM pico | Procedencia |
+|---|---|---|---|---|---|
+| `qwen05b_smoke.yaml` | `Qwen/Qwen2.5-0.5B-Instruct` | 512 | r 8, los 7 lineales | 1,9 GiB | este kit (humo) |
+| `qwen15b_8gb.yaml` | `Qwen/Qwen2.5-1.5B-Instruct` | 768 | r 8, los 7 lineales | 3,5 GiB | este kit (por defecto) |
+| `qwen15b_ultrachat.yaml` | `Qwen/Qwen2.5-1.5B-Instruct` | 768 | r 8, los 7 lineales | como `qwen15b_8gb` | este kit (UltraChat 200k) |
+| `qwen3b_8gb_experimental.yaml` | `Qwen/Qwen2.5-3B-Instruct` | 512 | r 4, los 7 lineales | 4,2 GiB | este kit |
+| `llama32_3b_8gb.yaml` | `meta-llama/Llama-3.2-3B-Instruct` 🔒 | 1024 | r 16, `q_proj` + `v_proj` | 5,7 GiB | `qlora-rtx8gb` |
+| `llama7b_8gb_tight.yaml` | `meta-llama/Llama-2-7b-chat-hf` 🔒 | 768 | r 8, `q_proj` + `v_proj` | 5,2 GiB | `qlora-rtx8gb` (variante chat) |
+
+🔒 Acceso restringido en el Hub: acepta la licencia y pon `HF_TOKEN` en `.env`.
+
+La VRAM pico es la que reserva PyTorch con ejemplos que llenan `max_length`,
+medida en una RTX 4070 Laptop de 8 GB; el contexto CUDA y, en WSL2, el
+escritorio de Windows ocupan aparte. Los perfiles `llama*` vienen de
+[`qlora-rtx8gb`](https://github.com/jaisato/qlora-rtx8gb) con las mismas
+palancas de memoria; el de 7B usa la variante chat de Llama 2 porque este kit
+entrena siempre con la plantilla de chat del tokenizador. La equivalencia clave
+a clave, lo que no se portó y cómo se midió están en
+[`docs/PROFILES.md`](docs/PROFILES.md).
 
 ## Inferencia CLI después de entrenar
 
@@ -694,7 +724,9 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 ├── api/
 │   ├── app.py                 FastAPI: /health, /generate, /generate/stream y /v1/chat/completions
 │   └── schemas.py             Modelos de petición/respuesta y lectura del entorno
-├── configs/
+├── configs/                   perfiles para 8 GB (ver docs/PROFILES.md)
+│   ├── llama32_3b_8gb.yaml
+│   ├── llama7b_8gb_tight.yaml
 │   ├── qwen05b_smoke.yaml
 │   ├── qwen15b_8gb.yaml
 │   ├── qwen15b_ultrachat.yaml
@@ -704,6 +736,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners); el Docke
 │   └── eval.jsonl
 ├── docs/
 │   ├── DATASET_FORMAT.md
+│   ├── PROFILES.md            tabla de perfiles, procedencia y VRAM medida
 │   └── TROUBLESHOOTING.md
 ├── scripts/                   wrappers de docker compose, lock.sh, audit.sh
 ├── src/
