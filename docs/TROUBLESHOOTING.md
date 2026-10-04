@@ -129,7 +129,13 @@ HF_HUB_PRIVATE=true
 
 Para publicar necesitas token con permiso de escritura.
 
-Los perfiles `llama*` descargan modelos `meta-llama/*`, que tienen acceso restringido. Un 401, un 403 o un `GatedRepoError` al descargar quiere decir que falta `HF_TOKEN` o que tu cuenta aún no ha aceptado la licencia en la página del modelo. Para descargar basta con un token de lectura.
+Los perfiles `llama*` descargan modelos `meta-llama/*`, que tienen acceso restringido. Un 401, un 403 o un `GatedRepoError` al descargar quiere decir una de estas cosas:
+
+- falta `HF_TOKEN`;
+- tu cuenta aún no ha pedido acceso (aceptando la licencia en la página del modelo), o lo ha pedido y la solicitud sigue pendiente;
+- el token es *fine-grained* y no tiene el permiso «Read access to contents of all public gated repos you can access».
+
+Para descargar basta con un token de lectura: uno clásico de tipo *read*, o uno *fine-grained* con ese permiso.
 
 ## `make test` sin Docker
 

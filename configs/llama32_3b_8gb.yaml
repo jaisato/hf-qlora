@@ -21,6 +21,7 @@ model:
   mixed_precision: auto
 
 dataset:
+  # El de ejemplo (16 filas): apúntalo a tu dataset; ver training.max_steps.
   train_file: data/train.jsonl
   eval_file: data/eval.jsonl
   eval_ratio: 0.0
@@ -37,8 +38,11 @@ training:
   output_dir: outputs/llama32_3b_qlora_8gb
   final_adapter_dir: outputs/llama32_3b_qlora_8gb/final_adapter
   run_name: llama32-3b-qlora-8gb
-  # Como en la fuente: un tope de 800 pasos de optimizador (6400 ejemplos con
-  # la acumulación de 8). Con max_steps: -1 mandan las épocas.
+  # 800 pasos de optimizador exactos, como en la fuente (6400 ejemplos con la
+  # acumulación de 8). No es un tope: con max_steps > 0 se ignora
+  # num_train_epochs (el 1 de la fuente no tiene efecto) y el dataset se repite
+  # hasta completarlos; con las 16 filas de data/train.jsonl son 400 épocas.
+  # Para entrenar por épocas, max_steps: -1.
   num_train_epochs: 1
   max_steps: 800
   per_device_train_batch_size: 1
@@ -75,6 +79,9 @@ hub:
   repo_id_env: HF_HUB_REPO_ID
   private_env: HF_HUB_PRIVATE
   commit_message: "Llama 3.2 3B QLoRA adapter trained locally on an 8 GB GPU"
+  # La del modelo base, para el `license:` de la card. Publicar un derivado de
+  # Llama 3.2 tiene más condiciones: ver «Publicar» en docs/PROFILES.md.
+  license: llama3.2
 
 generation:
   max_new_tokens: 256

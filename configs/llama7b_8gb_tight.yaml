@@ -1,7 +1,9 @@
-# Un Llama de 7B en una GPU de 8 GB, al límite. Portado de qlora-rtx8gb
+# Un Llama de 7B en una GPU de 8 GB. Portado de qlora-rtx8gb
 # (configs/rtx8gb_llama7b_tight.yaml); la procedencia y la VRAM medida están en
-# docs/PROFILES.md. Es más lento que los perfiles de 3B y el primero en dar OOM
-# con secuencias largas: si pasa, baja max_length a 512 antes que nada.
+# docs/PROFILES.md. Es más lento que llama32_3b_8gb (unas 2,2 veces por token),
+# pero con más margen: con su vocabulario de 32k reservó 5,15 GiB frente a los
+# 5,72 del 3B, medidos con espejos públicos de los dos modelos. El "tight" del
+# nombre viene de la fuente. Si da OOM, baja max_length a 512 antes que nada.
 #
 # Respecto a la fuente cambia el modelo: allí era el base `Llama-2-7b-hf`, que
 # no trae plantilla de chat, y este kit entrena siempre en formato
@@ -11,8 +13,9 @@
 #
 # Sólo vale para modelos de 7B con vocabulario pequeño: prepare_model_for_kbit_training
 # sube los embeddings y la cabeza a fp32, y con los 128k tokens de Llama 3.1 8B
-# o los 152k de Qwen2.5 7B eso son unos 4 GiB por sí solo: con la base en NF4,
-# el modelo cargado pasa de 7 GiB antes del primer paso.
+# o los 152k de Qwen2.5 7B eso son unos 4 GiB por sí solo, y con la base en NF4
+# el modelo cargado pasaría de 7 GiB antes del primer paso. Son estimaciones
+# (vocabulario × dimensión × 4 bytes, más los pesos en NF4), no medidas.
 #
 # meta-llama/* es un repo con acceso restringido: acepta la licencia en su
 # página del Hub y pon HF_TOKEN en .env.
@@ -29,6 +32,7 @@ model:
   mixed_precision: auto
 
 dataset:
+  # El de ejemplo (16 filas): apúntalo a tu dataset; ver training.max_steps.
   train_file: data/train.jsonl
   eval_file: data/eval.jsonl
   eval_ratio: 0.0
@@ -45,8 +49,11 @@ training:
   output_dir: outputs/llama7b_qlora_8gb_tight
   final_adapter_dir: outputs/llama7b_qlora_8gb_tight/final_adapter
   run_name: llama7b-qlora-8gb-tight
-  # Como en la fuente: un tope de 800 pasos de optimizador (12800 ejemplos con
-  # la acumulación de 16). Con max_steps: -1 mandan las épocas.
+  # 800 pasos de optimizador exactos, como en la fuente (12800 ejemplos con la
+  # acumulación de 16). No es un tope: con max_steps > 0 se ignora
+  # num_train_epochs (el 1 de la fuente no tiene efecto) y el dataset se repite
+  # hasta completarlos; con las 16 filas de data/train.jsonl son 800 épocas.
+  # Para entrenar por épocas, max_steps: -1.
   num_train_epochs: 1
   max_steps: 800
   per_device_train_batch_size: 1
@@ -83,6 +90,9 @@ hub:
   repo_id_env: HF_HUB_REPO_ID
   private_env: HF_HUB_PRIVATE
   commit_message: "Llama 2 7B chat QLoRA adapter trained locally on an 8 GB GPU"
+  # La del modelo base, para el `license:` de la card. Publicar un derivado de
+  # Llama 2 tiene más condiciones: ver «Publicar» en docs/PROFILES.md.
+  license: llama2
 
 generation:
   max_new_tokens: 256
