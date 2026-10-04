@@ -143,6 +143,11 @@ class HubCfg(_Section):
     private_env: str = Field(default="HF_HUB_PRIVATE", min_length=1)
     commit_message: str | None = None
     model_card_template: str | None = None
+    # Identificador de licencia del Hub (`apache-2.0`, `llama3.2`, `llama2`,
+    # `other`...) para el `license:` del frontmatter de la card del adaptador.
+    # Sin él la card no declara ninguna. Va tal cual dentro del YAML de la
+    # card, así que sólo se admite la forma de esos identificadores.
+    license: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9.+-]*$")
 
 
 class GenerationCfg(_Section):
