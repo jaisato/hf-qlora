@@ -1,0 +1,101 @@
+# Un Llama de 7B en una GPU de 8 GB. Portado de qlora-rtx8gb
+# (configs/rtx8gb_llama7b_tight.yaml); la procedencia y la VRAM medida están en
+# docs/PROFILES.md. Es más lento que llama32_3b_8gb (unas 2,2 veces por token),
+# pero con más margen: con su vocabulario de 32k reservó 5,15 GiB frente a los
+# 5,72 del 3B, medidos con espejos públicos de los dos modelos. El "tight" del
+# nombre viene de la fuente. Si da OOM, baja max_length a 512 antes que nada.
+#
+# Respecto a la fuente cambia el modelo: allí era el base `Llama-2-7b-hf`, que
+# no trae plantilla de chat, y este kit entrena siempre en formato
+# conversacional (SFTTrainer aplica la plantilla del tokenizador). La variante
+# chat es la misma arquitectura con el mismo vocabulario de 32k, así que ocupa
+# lo mismo.
+#
+# Sólo vale para modelos de 7B con vocabulario pequeño: prepare_model_for_kbit_training
+# sube los embeddings y la cabeza a fp32, y con los 128k tokens de Llama 3.1 8B
+# o los 152k de Qwen2.5 7B eso son unos 4 GiB por sí solo, y con la base en NF4
+# el modelo cargado pasaría de 7 GiB antes del primer paso. Son estimaciones
+# (vocabulario × dimensión × 4 bytes, más los pesos en NF4), no medidas.
+#
+# meta-llama/* es un repo con acceso restringido: acepta la licencia en su
+# página del Hub y pon HF_TOKEN en .env.
+project_name: hf-qlora-wsl2-llama7b
+seed: 42
+
+model:
+  base_model_id: meta-llama/Llama-2-7b-chat-hf
+  trust_remote_code: false
+  attn_implementation: sdpa
+  use_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  mixed_precision: auto
+
+dataset:
+  # El de ejemplo (16 filas): apúntalo a tu dataset; ver training.max_steps.
+  train_file: data/train.jsonl
+  eval_file: data/eval.jsonl
+  eval_ratio: 0.0
+  hf_dataset: null
+  hf_config: null
+  train_split: train
+  eval_split: validation
+  max_train_samples: null
+  max_eval_samples: null
+  dataset_num_proc: 1
+  system_prompt: "Eres un asistente experto, claro y preciso. Responde en español salvo que se te pida otro idioma."
+
+training:
+  output_dir: outputs/llama7b_qlora_8gb_tight
+  final_adapter_dir: outputs/llama7b_qlora_8gb_tight/final_adapter
+  run_name: llama7b-qlora-8gb-tight
+  # 800 pasos de optimizador exactos, como en la fuente (12800 ejemplos con la
+  # acumulación de 16). No es un tope: con max_steps > 0 se ignora
+  # num_train_epochs (el 1 de la fuente no tiene efecto) y el dataset se repite
+  # hasta completarlos; con las 16 filas de data/train.jsonl son 800 épocas.
+  # Para entrenar por épocas, max_steps: -1.
+  num_train_epochs: 1
+  max_steps: 800
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 16
+  learning_rate: 0.0002
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.03
+  weight_decay: 0.0
+  max_grad_norm: 0.3
+  max_length: 768
+  packing: false
+  gradient_checkpointing: true
+  optim: paged_adamw_8bit
+  logging_steps: 10
+  save_steps: 100
+  eval_steps: 100
+  save_total_limit: 3
+  report_to: wandb
+  torch_empty_cache_steps: null
+  resume_from_checkpoint: null
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  bias: none
+  target_modules:
+    - q_proj
+    - v_proj
+
+hub:
+  push_to_hub: false
+  repo_id_env: HF_HUB_REPO_ID
+  private_env: HF_HUB_PRIVATE
+  commit_message: "Llama 2 7B chat QLoRA adapter trained locally on an 8 GB GPU"
+  # La del modelo base, para el `license:` de la card. Publicar un derivado de
+  # Llama 2 tiene más condiciones: ver «Publicar» en docs/PROFILES.md.
+  license: llama2
+
+generation:
+  max_new_tokens: 256
+  temperature: 0.7
+  top_p: 0.9
+  repetition_penalty: 1.05

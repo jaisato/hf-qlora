@@ -64,6 +64,12 @@ También puedes usar:
 docker compose run --rm train python -m src.train --config configs/qwen05b_smoke.yaml
 ```
 
+Con los perfiles `llama*`, baja primero `training.max_length` (1024 → 768 → 512):
+con los 128k tokens de vocabulario de Llama 3, los logits son el mayor consumo
+que depende de la longitud. En WSL2 el escritorio de Windows ocupa parte de los
+8 GB; lo que cuenta es la memoria libre que enseña `nvidia-smi` antes de
+entrenar. La VRAM medida de cada perfil está en `docs/PROFILES.md`.
+
 En la API, un OOM durante una petición devuelve `503` con `Retry-After` y libera la caché de CUDA; reduce `max_new_tokens` o el historial.
 
 ## bitsandbytes falla
@@ -96,6 +102,7 @@ docker compose build --no-cache
 - `No existe dataset.eval_file`: el YAML apunta a un fichero de evaluación que no existe. Quítalo o usa `dataset.eval_ratio`.
 - `hub.push_to_hub está activo pero ... no está definido`: publicar exige `HF_TOKEN` y `HF_HUB_REPO_ID` en `.env`; se comprueba antes de entrenar para no descubrirlo al cabo de horas.
 - `ValueError` al preparar el dataset: alguna fila no tiene pregunta o respuesta; ver `docs/DATASET_FORMAT.md`.
+- `Cannot use chat template functions because tokenizer.chat_template is not set`: el modelo es un base sin plantilla de chat (p. ej. `meta-llama/Llama-2-7b-hf`). El kit entrena siempre en formato conversacional; usa la variante instruct/chat del modelo.
 
 ## La API responde 503
 
@@ -121,6 +128,14 @@ HF_HUB_PRIVATE=true
 ```
 
 Para publicar necesitas token con permiso de escritura.
+
+Los perfiles `llama*` descargan modelos `meta-llama/*`, que tienen acceso restringido. Un 401, un 403 o un `GatedRepoError` al descargar quiere decir una de estas cosas:
+
+- falta `HF_TOKEN`;
+- tu cuenta aún no ha pedido acceso (aceptando la licencia en la página del modelo), o lo ha pedido y la solicitud sigue pendiente;
+- el token es *fine-grained* y no tiene el permiso «Read access to contents of all public gated repos you can access».
+
+Para descargar basta con un token de lectura: uno clásico de tipo *read*, o uno *fine-grained* con ese permiso.
 
 ## `make test` sin Docker
 

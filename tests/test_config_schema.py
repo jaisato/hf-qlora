@@ -101,6 +101,9 @@ class TestRejectedConfigurations:
             ({"model": {"use_4bit": "quizás"}}, "model.use_4bit"),
             ({"generation": {"max_new_tokens": 0}}, "generation.max_new_tokens"),
             ({"seed": -1}, "seed"),
+            # Va tal cual al frontmatter de la card: sólo identificadores del Hub.
+            ({"hub": {"license": "Llama 3.2 Community"}}, "hub.license"),
+            ({"hub": {"license": "llama3.2\nlibrary_name: otra"}}, "hub.license"),
         ],
     )
     def test_the_message_names_the_offending_key(self, data, expected_key):
@@ -141,6 +144,10 @@ class TestAcceptedShapes:
     @pytest.mark.parametrize("value", ["all-linear", ["q_proj", "v_proj"], None])
     def test_target_modules_accepts_the_string_and_the_list(self, value):
         assert validate_config({"lora": {"target_modules": value}}).lora.target_modules == value
+
+    @pytest.mark.parametrize("value", ["apache-2.0", "llama3.2", "llama2", "other", "openrail++", None])
+    def test_hub_license_accepts_the_hub_identifiers(self, value):
+        assert validate_config({"hub": {"license": value}}).hub.license == value
 
     def test_resume_from_checkpoint_accepts_auto(self):
         assert (

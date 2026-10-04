@@ -22,6 +22,15 @@ def test_render_replaces_placeholders_with_or_without_spaces():
 def test_render_fails_on_missing_values():
     with pytest.raises(KeyError, match="missing"):
         render_model_card("{{missing}}", {})
+    with pytest.raises(KeyError, match="missing"):
+        render_model_card("a\n{{missing}}\nb", {})
+
+
+def test_a_line_that_is_only_an_empty_placeholder_disappears():
+    """Para claves opcionales del frontmatter: ni la clave ni una línea en blanco."""
+    template = "a\n{{opcional}}\nb {{vacio}} c\n  {{ otro }}  \nd"
+    values = {"opcional": "", "vacio": "", "otro": "x"}
+    assert render_model_card(template, values) == "a\nb  c\n  x  \nd"
 
 
 def test_shipped_templates_only_use_known_placeholders(tmp_path):
@@ -66,6 +75,37 @@ def test_adapter_card_has_valid_front_matter_and_metrics(tmp_path):
     assert '"train_loss": 0.25' in text
     assert "`q_proj`" in text
     assert "`512`" in text
+    assert "- Duración: `1 época`" in text
+
+
+@pytest.mark.parametrize(
+    ("training", "duration"),
+    [
+        ({"num_train_epochs": 1, "max_steps": 800}, "800 pasos de optimizador"),
+        ({"num_train_epochs": 3, "max_steps": 1}, "1 paso de optimizador"),
+        ({"num_train_epochs": 2.0, "max_steps": -1}, "2 épocas"),
+        ({"num_train_epochs": 1.0, "max_steps": -1}, "1 época"),
+        ({"num_train_epochs": 0.5, "max_steps": 0}, "0.5 épocas"),
+        # Los valores por defecto de `build_sft_config_kwargs`.
+        ({}, "3 épocas"),
+    ],
+)
+def test_the_card_tells_the_training_that_runs(training, duration):
+    """Con `max_steps > 0` transformers ignora `num_train_epochs`, así que la card da los pasos."""
+    cfg = {"model": {"base_model_id": "org/m"}, "lora": {}, "training": training, "dataset": {}}
+    assert adapter_card_values(cfg)["training_duration"] == duration
+
+
+def test_hub_license_goes_to_the_front_matter_only_when_configured(tmp_path):
+    cfg = {"model": {"base_model_id": "org/m"}, "lora": {}, "training": {}, "dataset": {}}
+
+    licensed = write_adapter_card(tmp_path / "con", {**cfg, "hub": {"license": "llama3.2"}}).read_text(encoding="utf-8")
+    unlicensed = write_adapter_card(tmp_path / "sin", {**cfg, "hub": {"license": None}}).read_text(encoding="utf-8")
+
+    assert yaml.safe_load(licensed.split("---")[1])["license"] == "llama3.2"
+    front_matter = unlicensed.split("---")[1]
+    assert "license" not in yaml.safe_load(front_matter)
+    assert "\n\n" not in front_matter, "ni una línea en blanco donde iba la licencia"
 
 
 def test_merged_card(tmp_path):

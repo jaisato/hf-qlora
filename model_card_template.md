@@ -1,5 +1,6 @@
 ---
 base_model: {{base_model_id}}
+{{license_metadata}}
 library_name: peft
 pipeline_tag: text-generation
 tags:
@@ -32,7 +33,7 @@ Adaptador LoRA entrenado con [este proyecto](https://github.com/jaisato/hf-qlora
 - Max length: `{{max_length}}`
 - Optimizer: `{{optim}}`
 - Learning rate: `{{learning_rate}}`
-- Épocas: `{{num_train_epochs}}`
+- Duración: `{{training_duration}}`
 
 ## Métricas
 

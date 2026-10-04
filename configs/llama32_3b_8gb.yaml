@@ -1,0 +1,90 @@
+# Llama 3.2 3B Instruct en una GPU de 8 GB. Portado de qlora-rtx8gb
+# (configs/rtx8gb_llama3_2_3b.yaml); la procedencia y la VRAM medida están en
+# docs/PROFILES.md.
+#
+# Lo que lo hace caber: la base en 4 bits NF4 con doble cuantización, batch 1
+# con acumulación 8, gradient checkpointing y paged_adamw_8bit. LoRA va sólo en
+# q_proj/v_proj (el `auto_slim` de la fuente) con r=16.
+#
+# meta-llama/* es un repo con acceso restringido: acepta la licencia en su
+# página del Hub y pon HF_TOKEN en .env.
+project_name: hf-qlora-wsl2-llama32-3b
+seed: 42
+
+model:
+  base_model_id: meta-llama/Llama-3.2-3B-Instruct
+  trust_remote_code: false
+  attn_implementation: sdpa
+  use_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  mixed_precision: auto
+
+dataset:
+  # El de ejemplo (16 filas): apúntalo a tu dataset; ver training.max_steps.
+  train_file: data/train.jsonl
+  eval_file: data/eval.jsonl
+  eval_ratio: 0.0
+  hf_dataset: null
+  hf_config: null
+  train_split: train
+  eval_split: validation
+  max_train_samples: null
+  max_eval_samples: null
+  dataset_num_proc: 1
+  system_prompt: "Eres un asistente experto, claro y preciso. Responde en español salvo que se te pida otro idioma."
+
+training:
+  output_dir: outputs/llama32_3b_qlora_8gb
+  final_adapter_dir: outputs/llama32_3b_qlora_8gb/final_adapter
+  run_name: llama32-3b-qlora-8gb
+  # 800 pasos de optimizador exactos, como en la fuente (6400 ejemplos con la
+  # acumulación de 8). No es un tope: con max_steps > 0 se ignora
+  # num_train_epochs (el 1 de la fuente no tiene efecto) y el dataset se repite
+  # hasta completarlos; con las 16 filas de data/train.jsonl son 400 épocas.
+  # Para entrenar por épocas, max_steps: -1.
+  num_train_epochs: 1
+  max_steps: 800
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 8
+  learning_rate: 0.0002
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.03
+  weight_decay: 0.0
+  max_grad_norm: 0.3
+  max_length: 1024
+  packing: false
+  gradient_checkpointing: true
+  optim: paged_adamw_8bit
+  logging_steps: 10
+  save_steps: 100
+  eval_steps: 100
+  save_total_limit: 3
+  report_to: wandb
+  torch_empty_cache_steps: null
+  resume_from_checkpoint: null
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  bias: none
+  target_modules:
+    - q_proj
+    - v_proj
+
+hub:
+  push_to_hub: false
+  repo_id_env: HF_HUB_REPO_ID
+  private_env: HF_HUB_PRIVATE
+  commit_message: "Llama 3.2 3B QLoRA adapter trained locally on an 8 GB GPU"
+  # La del modelo base, para el `license:` de la card. Publicar un derivado de
+  # Llama 3.2 tiene más condiciones: ver «Publicar» en docs/PROFILES.md.
+  license: llama3.2
+
+generation:
+  max_new_tokens: 256
+  temperature: 0.7
+  top_p: 0.9
+  repetition_penalty: 1.05

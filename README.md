@@ -11,6 +11,7 @@ Optimizado para un portátil tipo ASUS ROG Strix 16 con 64 GB de RAM y una GPU N
 - Modelo por defecto: `Qwen/Qwen2.5-1.5B-Instruct`.
 - Perfil rápido: `Qwen/Qwen2.5-0.5B-Instruct`.
 - Perfil experimental: `Qwen/Qwen2.5-3B-Instruct`.
+- Perfiles Llama para 8 GB portados de `qlora-rtx8gb`: `meta-llama/Llama-3.2-3B-Instruct` y `meta-llama/Llama-2-7b-chat-hf` (ver [Perfiles](#perfiles)).
 - Docker GPU para WSL2 Ubuntu (imagen con usuario sin privilegios).
 - Dataset local JSONL de ejemplo.
 - Entrenamiento con W&B offline por defecto.
@@ -70,7 +71,7 @@ cp .env.example .env
 nano .env
 ```
 
-El `.env` es opcional: sin él todo funciona salvo publicar en el Hub y usar W&B online. Si vas a publicar, pon tu token de Hugging Face:
+El `.env` es opcional: sin él todo funciona salvo publicar en el Hub, descargar modelos con acceso restringido (los perfiles `llama*`, que además piden aceptar la licencia en la página del modelo) y usar W&B online. Si vas a publicar, pon tu token de Hugging Face:
 
 ```env
 HF_TOKEN=hf_xxx
@@ -140,6 +141,51 @@ es reanudar 450 pasos atrás sin que nada lo diga. También vale la ruta concret
 de un checkpoint, o `training.resume_from_checkpoint: auto` en el YAML. Si no
 hay ninguno -o la ruta no existe- falla al instante, antes de descargar el
 modelo y preparar el dataset.
+
+## Perfiles
+
+Todos los YAML de `configs/` están pensados para 8 GB de VRAM. Se elige uno
+con `CONFIG`:
+
+```bash
+make train CONFIG=configs/llama32_3b_8gb.yaml
+```
+
+| Perfil | Modelo base | Licencia | `max_length` | LoRA | VRAM pico | Procedencia |
+|---|---|---|---|---|---|---|
+| `qwen05b_smoke.yaml` | `Qwen/Qwen2.5-0.5B-Instruct` | `apache-2.0` | 512 | r 8, los 7 lineales | 1,9 GiB | este kit (humo) |
+| `qwen15b_8gb.yaml` | `Qwen/Qwen2.5-1.5B-Instruct` | `apache-2.0` | 768 | r 8, los 7 lineales | 3,5 GiB | este kit (por defecto) |
+| `qwen15b_ultrachat.yaml` | `Qwen/Qwen2.5-1.5B-Instruct` | `apache-2.0` | 768 | r 8, los 7 lineales | como `qwen15b_8gb` | este kit (UltraChat 200k) |
+| `qwen3b_8gb_experimental.yaml` | `Qwen/Qwen2.5-3B-Instruct` | `other` (Qwen Research) | 512 | r 4, los 7 lineales | 4,2 GiB | este kit |
+| `llama32_3b_8gb.yaml` | `meta-llama/Llama-3.2-3B-Instruct` 🔒 | `llama3.2` | 1024 | r 16, `q_proj` + `v_proj` | 5,7 GiB | `qlora-rtx8gb` |
+| `llama7b_8gb_tight.yaml` | `meta-llama/Llama-2-7b-chat-hf` 🔒 | `llama2` | 768 | r 8, `q_proj` + `v_proj` | 5,2 GiB | `qlora-rtx8gb` (variante chat) |
+
+🔒 Acceso restringido en el Hub: acepta la licencia y pon `HF_TOKEN` en `.env`.
+
+**Los perfiles `llama*` dan 800 pasos de optimizador exactos**, como su fuente:
+con `max_steps > 0` transformers ignora `num_train_epochs` y repite el dataset
+hasta completarlos. Con el `data/train.jsonl` de ejemplo (16 filas) eso son 400
+épocas en el 3B y 800 en el 7B, así que antes de entrenar con ellos apunta
+`dataset.train_file` a un dataset tuyo (o pon `max_steps: -1` para entrenar
+por épocas).
+
+La VRAM pico es la que reserva PyTorch con ejemplos que llenan `max_length`,
+medida en una RTX 4070 Laptop de 8 GB; el contexto CUDA y, en WSL2, el
+escritorio de Windows ocupan aparte. Los `llama*` se midieron con espejos
+públicos de los mismos pesos, porque la cuenta con la que se midió no tiene
+acceso a `meta-llama/*`, y el del 7B ya venía cuantizado en NF4: su cifra no
+incluye la carga del id real, que cuantiza al vuelo 13,5 GB de pesos. Ninguno
+de los dos se ha ejecutado aún con su modelo real; queda
+[pendiente](docs/PROFILES.md#pendiente-ejecutarlos-con-el-modelo-real).
+
+Los perfiles `llama*` vienen de
+[`qlora-rtx8gb`](https://github.com/jaisato/qlora-rtx8gb) con las mismas
+palancas de memoria; el de 7B usa la variante chat de Llama 2 porque este kit
+entrena siempre con la plantilla de chat del tokenizador. Traen `hub.license`
+para la model card, pero publicar un derivado de Llama tiene más condiciones
+(el nombre, una copia del acuerdo, la atribución): ver
+[Publicar](docs/PROFILES.md#publicar). La equivalencia clave a clave, lo que no
+se portó y cómo se midió están en [`docs/PROFILES.md`](docs/PROFILES.md).
 
 ## Inferencia CLI después de entrenar
 
@@ -427,6 +473,12 @@ los argumentos de entrenamiento), estados del optimizador y del scheduler,
 estados aleatorios y checkpoints intermedios. La visibilidad del repo se aplica
 también cuando ya existía (`HF_HUB_PRIVATE` o `--private true|false`).
 
+Con `hub.license` en el YAML (un identificador del Hub, como `llama3.2`), la
+card declara la licencia en su frontmatter; los perfiles `llama*` la traen.
+Publicar un derivado de Llama tiene más condiciones: una copia del acuerdo y su
+aviso de atribución y, en Llama 3.2, un nombre que empiece por «Llama» y
+«Built with Llama» a la vista. Ver [Publicar](docs/PROFILES.md#publicar).
+
 ## Mergear adaptador LoRA con el modelo base
 
 Para generar un modelo fusionado:
@@ -554,7 +606,7 @@ Secciones y claves admitidas:
 | `dataset` | `train_file`, `eval_file`, `eval_ratio` (0 ≤ x < 1), `hf_dataset`, `hf_config`, `train_split`, `eval_split`, `max_train_samples`, `max_eval_samples`, `dataset_num_proc`, `system_prompt` |
 | `training` | `output_dir`, `final_adapter_dir`, `run_name`, `num_train_epochs`, `max_steps`, `per_device_train_batch_size`, `per_device_eval_batch_size`, `gradient_accumulation_steps`, `learning_rate`, `lr_scheduler_type`, `warmup_ratio`, `weight_decay`, `max_grad_norm`, `max_length`, `packing`, `gradient_checkpointing`, `optim`, `logging_steps`, `save_steps`, `eval_steps`, `save_total_limit`, `report_to`, `torch_empty_cache_steps`, `resume_from_checkpoint` |
 | `lora` | `r`, `alpha`, `dropout`, `bias` (`none`\|`all`\|`lora_only`), `target_modules` (lista o `all-linear`) |
-| `hub` | `push_to_hub`, `repo_id_env`, `private_env`, `commit_message`, `model_card_template` |
+| `hub` | `push_to_hub`, `repo_id_env`, `private_env`, `commit_message`, `model_card_template`, `license` (identificador del Hub, p. ej. `llama3.2`; va al frontmatter de la card) |
 | `generation` | `max_new_tokens`, `temperature`, `top_p`, `repetition_penalty` |
 
 Todas tienen valor por defecto: un YAML vacío es una configuración válida. Lo
@@ -694,7 +746,9 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners; el build 
 ├── api/
 │   ├── app.py                 FastAPI: /health, /generate, /generate/stream y /v1/chat/completions
 │   └── schemas.py             Modelos de petición/respuesta y lectura del entorno
-├── configs/
+├── configs/                   perfiles para 8 GB (ver docs/PROFILES.md)
+│   ├── llama32_3b_8gb.yaml
+│   ├── llama7b_8gb_tight.yaml
 │   ├── qwen05b_smoke.yaml
 │   ├── qwen15b_8gb.yaml
 │   ├── qwen15b_ultrachat.yaml
@@ -704,6 +758,7 @@ No se construye la imagen CUDA en CI (pesa demasiado para los runners; el build 
 │   └── eval.jsonl
 ├── docs/
 │   ├── DATASET_FORMAT.md
+│   ├── PROFILES.md            tabla de perfiles, procedencia y VRAM medida
 │   └── TROUBLESHOOTING.md
 ├── scripts/                   wrappers de docker compose, lock.sh, audit.sh
 ├── src/
