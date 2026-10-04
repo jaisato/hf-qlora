@@ -34,7 +34,7 @@ class TestRequirements:
 
     def test_lock_does_not_carry_torch_or_its_cuda_libraries(self):
         """torch se instala aparte con el wheel de la plataforma; fijar aquí las
-        librerías CUDA del wheel genérico de PyPI chocaría con el de cu128.
+        librerías CUDA del wheel genérico de PyPI chocaría con el de cu129.
 
         Los nombres cambian con la generación de CUDA del wheel: nvidia-*-cu12 y
         triton hasta torch 2.8; cuda-toolkit, cuda-bindings y nvidia-* sin

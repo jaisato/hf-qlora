@@ -29,7 +29,7 @@ x-common: &common
     args:
       # Debe coincidir con requirements-torch.txt.
       TORCH_VERSION: "2.13.0"
-      PYTORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu128"
+      PYTORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu129"
       APP_UID: ${APP_UID:-1000}
       APP_GID: ${APP_GID:-1000}
   env_file:
