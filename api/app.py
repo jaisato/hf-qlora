@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import anyio
 import torch
 from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.encoders import jsonable_encoder
@@ -492,7 +493,7 @@ def _trim_and_prepare(
     return prepared, dropped
 
 
-async def _aiter(iterator: Iterator[str]) -> AsyncIterator[str]:
+async def _aiter(iterator: Iterator[str]) -> AsyncGenerator[str, None]:
     """Consume un iterador bloqueante desde el bucle de eventos, trozo a trozo.
 
     Cada `next()` va al pool de hilos: el hilo sólo se ocupa mientras hay un
@@ -507,11 +508,38 @@ async def _aiter(iterator: Iterator[str]) -> AsyncIterator[str]:
         except StopIteration:
             return sentinel
 
-    while True:
-        chunk = await run_in_threadpool(_next)
-        if chunk is sentinel:
-            return
-        yield chunk
+    try:
+        while True:
+            chunk = await run_in_threadpool(_next)
+            if chunk is sentinel:
+                return
+            yield chunk
+    finally:
+        # Cerrar el iterador también fuera del bucle de eventos. El `finally`
+        # de `stream_tokens` espera con `join` a que el hilo del modelo salga
+        # -un token si está generando, hasta GENERATION_JOIN_TIMEOUT_S si aún
+        # esperaba a que otra generación soltase el modelo-, y cuando el
+        # cliente se iba ese cierre lo hacía el recolector al soltar la última
+        # referencia, en el hilo del bucle: mientras tanto el servidor entero,
+        # /health incluido, dejaba de responder. Blindado porque se llega aquí
+        # también por una cancelación, que si no se repetiría en este `await`.
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(_close_quietly, iterator)
+
+
+def _close_quietly(iterator: Iterator[str]) -> None:
+    """`close()` del generador, si lo es y si no está corriendo en otro hilo.
+
+    Si una cancelación llegó mientras un hilo del pool estaba dentro de
+    `next()`, el generador está en marcha y `close()` lanza `ValueError`; lo
+    cierra entonces ese hilo al soltar la última referencia, que tampoco es el
+    del bucle.
+    """
+    close = getattr(iterator, "close", None)
+    if close is None:
+        return
+    with contextlib.suppress(ValueError):
+        close()
 
 
 async def _stream_generation(
@@ -541,8 +569,12 @@ async def _stream_generation(
             repetition_penalty=req.repetition_penalty,
             stop=stop,
         )
-        async for delta in _aiter(tokens):
-            yield sse_event({"delta": delta})
+        # `aclosing`: si el cliente se va, el iterador se cierra aquí mismo
+        # -y fuera del bucle de eventos, ver `_aiter`- en vez de cuando el
+        # recolector llegue a él.
+        async with contextlib.aclosing(_aiter(tokens)) as chunks:
+            async for delta in chunks:
+                yield sse_event({"delta": delta})
         yield SSE_DONE
     except GenerationBusy as exc:
         log.warning("%s", exc)
@@ -746,8 +778,9 @@ async def _stream_chat_completion(
             stop=stop,
             usage=usage,
         )
-        async for delta in _aiter(tokens):
-            yield _chunk(completion_id, created, model_name, {"content": delta}, None)
+        async with contextlib.aclosing(_aiter(tokens)) as chunks:
+            async for delta in chunks:
+                yield _chunk(completion_id, created, model_name, {"content": delta}, None)
         yield _chunk(completion_id, created, model_name, {}, _finish_reason(usage, req.max_new_tokens))
         yield SSE_DONE
     except GenerationBusy as exc:

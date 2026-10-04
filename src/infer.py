@@ -412,6 +412,12 @@ def stream_tokens(
             # abajo se cumple sin que este hilo haya terminado, la generación
             # siguiente espera aquí en vez de entrar al modelo en paralelo.
             with _model_in_use(), torch.inference_mode():
+                # Mientras esperaba el modelo, quien pedía puede haberse ido:
+                # sin mirarlo aquí se lanzaba la generación igualmente y se
+                # producía un token entero antes de que el criterio de parada
+                # llegase a consultarse.
+                if stop.is_set():
+                    return
                 model.generate(
                     **prepared.inputs,
                     **sampling_kwargs(
