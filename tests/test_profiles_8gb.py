@@ -44,7 +44,7 @@ PORTED: dict[str, dict[str, Any]] = {
     "llama7b_8gb_tight.yaml": {
         "source": "rtx8gb_llama7b_tight.yaml",
         # La fuente usaba el base `Llama-2-7b-hf`, sin plantilla de chat; ver
-        # `test_every_profile_trains_a_model_with_a_chat_template`.
+        # `test_ported_profiles_train_a_model_with_a_chat_template`.
         "base_model_id": "meta-llama/Llama-2-7b-chat-hf",
         "max_length": 768,
         "gradient_accumulation_steps": 16,
@@ -260,16 +260,21 @@ def test_the_name_check_knows_the_usual_suffixes(model_id, is_chat):
     assert _looks_like_a_chat_model(model_id) is is_chat
 
 
-@pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
-def test_every_profile_trains_a_model_with_a_chat_template(path):
+@pytest.mark.parametrize("name", PROFILES)
+def test_ported_profiles_train_a_model_with_a_chat_template(name):
     """El kit entrena y sirve siempre en formato conversacional.
 
     `src/data_utils.py` convierte cada fila en mensajes y `SFTTrainer` les
     aplica la plantilla de chat del tokenizador; la inferencia, la evaluación y
     la API hacen lo mismo. Un modelo base sin plantilla (el `Llama-2-7b-hf` del
     perfil 7B de la fuente) falla al preparar el dataset, así que los perfiles
-    usan variantes instruct/chat/it. Es una comprobación por nombre: no hay red
-    en esta suite para mirar el `tokenizer_config.json`.
+    portados usan variantes instruct/chat. Es una comprobación por nombre: no
+    hay red en esta suite para mirar el `tokenizer_config.json`.
+
+    Solo cubre los perfiles portados, cuyos ids conocemos: aplicada a cualquier
+    perfil rechazaría modelos de chat válidos cuyo nombre no lleva sufijo
+    (`Qwen/Qwen3-4B`) o rutas locales. Para esos, transformers ya falla de forma
+    explícita al preparar el dataset si el tokenizador no trae plantilla.
     """
-    model_id = load_train_config(path).model.base_model_id
+    model_id = load_train_config(CONFIGS / name).model.base_model_id
     assert _looks_like_a_chat_model(model_id), model_id
