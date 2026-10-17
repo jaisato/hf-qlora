@@ -17,9 +17,10 @@ name: Dependency audit
 # arrastraría también su lint y sus tests.
 on:
   push:
+    branches: [master]
   pull_request:
   schedule:
-    - cron: "17 6 * * 1" # lunes, 06:17 UTC
+    - cron: "17 6 1 * *" # día 1 de cada mes, 06:17 UTC
   workflow_dispatch:
 
 permissions:
