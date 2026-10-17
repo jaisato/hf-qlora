@@ -9,6 +9,11 @@
 # instalarse; torch y bitsandbytes traen las suyas en el wheel, así que
 # `nvidia/cuda:12.8.0-cudnn-runtime-ubuntu22.04` (varios GB menos) debería
 # bastar. Se puede probar sin tocar este fichero: `--build-arg CUDA_IMAGE=...`.
+#
+# Lo que sí hace falta en runtime es gcc (build-essential) y python3-dev:
+# Triton, que viene con torch, compila en caliente un módulo C que incluye
+# Python.h la primera vez que lanza un kernel. Sin las cabeceras, el primer
+# paso de entrenamiento muere con "Python.h: No such file or directory".
 ARG CUDA_IMAGE=nvidia/cuda:12.8.0-cudnn-devel-ubuntu22.04
 FROM ${CUDA_IMAGE}
 
@@ -37,7 +42,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv python3-pip \
+    python3 python3-venv python3-pip python3-dev \
     git git-lfs curl ca-certificates build-essential tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid "${APP_GID}" app \

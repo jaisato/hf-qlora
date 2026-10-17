@@ -80,6 +80,17 @@ class TestDocker:
         assert "--mount=type=cache,target=/root/.cache/pip" in dockerfile
         assert "TRANSFORMERS_CACHE=" not in dockerfile
 
+    def test_dockerfile_installs_the_python_headers_triton_compiles_against(self):
+        """Triton (lo trae el wheel de torch) compila en caliente un módulo C
+        con gcc la primera vez que lanza un kernel, y ese módulo incluye
+        Python.h. Sin python3-dev el primer `trainer.train()` moría con
+        "fatal error: Python.h: No such file or directory" ya con el modelo
+        cargado, y no al construir la imagen.
+        """
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        (apt_line,) = [line for line in dockerfile.splitlines() if "python3-venv" in line]
+        assert "python3-dev" in apt_line.split()
+
     def test_compose_env_file_is_optional_and_api_has_healthcheck(self):
         compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
         assert compose["x-common"]["env_file"] == [{"path": ".env", "required": False}]
