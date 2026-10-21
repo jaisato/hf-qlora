@@ -371,3 +371,73 @@ class TestStreamEndpoint:
         slot_taken, stopped = asyncio.run(scenario())
         assert slot_taken is False
         assert stopped, "el generador del cuerpo no se cerró: el modelo sigue generando para nadie"
+
+
+class TestAsyncBridge:
+    def test_closing_the_stream_closes_the_iterator_off_the_event_loop(self, app_module):
+        """El cierre del generador espera al hilo del modelo: no en el bucle.
+
+        `stream_tokens` hace `join` en su `finally`. Cuando el cliente se iba,
+        ese cierre corría en el hilo del bucle de eventos al soltar la última
+        referencia, y el servidor entero dejaba de responder mientras tanto.
+        """
+        import asyncio
+
+        closed_in: list[threading.Thread] = []
+
+        def tokens():
+            try:
+                yield "a"
+                yield "b"
+            finally:
+                closed_in.append(threading.current_thread())
+
+        async def consume_one_and_leave():
+            chunks = app_module._aiter(tokens())
+            assert await chunks.__anext__() == "a"
+            await chunks.aclose()
+            return threading.current_thread()
+
+        loop_thread = asyncio.run(consume_one_and_leave())
+
+        assert len(closed_in) == 1
+        assert closed_in[0] is not loop_thread
+
+    def test_an_iterator_without_close_is_fine(self, app_module):
+        import asyncio
+
+        async def consume():
+            return [chunk async for chunk in app_module._aiter(iter(["x", "y"]))]
+
+        assert asyncio.run(consume()) == ["x", "y"]
+
+
+class TestStopWhileWaitingForTheModel:
+    def test_a_client_that_left_while_waiting_does_not_start_a_generation(self, infer):
+        """Se mira `stop` otra vez con el modelo ya tomado, antes de `generate`."""
+        import time
+
+        model, tokenizer = FakeModel(new_tokens=[1, 2]), FakeTokenizer()
+        prepared = infer.prepare_prompt(model, tokenizer, prompt="hola", max_new_tokens=8)
+        stop = threading.Event()
+        produced: list[str] = []
+
+        assert infer._MODEL_IN_USE.acquire(timeout=5)
+        try:
+            consumer = threading.Thread(
+                target=lambda: produced.extend(infer.stream_tokens(model, tokenizer, prepared, stop=stop)),
+                daemon=True,
+            )
+            consumer.start()
+            deadline = time.monotonic() + 10
+            while not any(t.name == "stream-generate" for t in threading.enumerate()):
+                assert time.monotonic() < deadline, "el hilo de generación no arrancó"
+                time.sleep(0.01)
+            stop.set()
+        finally:
+            infer._MODEL_IN_USE.release()
+
+        consumer.join(timeout=10)
+        assert not consumer.is_alive()
+        assert produced == []
+        assert model.generate_calls == []

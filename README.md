@@ -218,6 +218,10 @@ El puerto 8000 se publica en `127.0.0.1`, así que sólo responde desde esta má
 Docker Desktop en WSL2, también desde el `localhost` de Windows). Para llegar desde otro
 equipo de la red, o si con Docker Engine dentro de WSL2 Windows no ve `localhost:8000`,
 `BIND_ADDRESS=0.0.0.0 docker compose up api` (o la misma variable en `.env`).
+En ese caso define también `API_KEY` en `.env`: sin ella cualquiera que llegue al
+puerto puede ocupar la GPU. Con `API_KEY` las rutas que generan (`/generate`,
+`/generate/stream`, `/v1/chat/completions`) exigen `Authorization: Bearer <API_KEY>`
+y responden **401** sin ella; `/health` sigue abierta para el healthcheck de compose.
 
 Prueba:
 
@@ -364,7 +368,10 @@ las 422 de validación del propio cuerpo incluidas (un `role` inexistente, un
 
 El `{"detail": [...]}` de FastAPI es lo que sigue llegando fuera de `/v1`
 (`/generate`, `/generate/stream`), donde no hay cliente de OpenAI que leerlo.
-No hay autenticación: es un servidor local, y cualquier `api_key` vale.
+Sin `API_KEY` no hay autenticación y cualquier `api_key` vale. Con `API_KEY`
+definida, el `api_key` del cliente tiene que ser esa clave: el SDK de OpenAI la
+manda como `Authorization: Bearer`, que es justo lo que se comprueba, y el 401
+llega también en el sobre de OpenAI.
 
 ### Variables de entorno de la API
 
@@ -378,6 +385,7 @@ No hay autenticación: es un servidor local, y cualquier `api_key` vale.
 | `ATTN_IMPLEMENTATION` | `sdpa` | Implementación de atención (`sdpa`, `eager`, `flash_attention_2`). |
 | `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. `0` es «sin cola»: se atiende si el turno está libre y se rechaza al instante si no lo está, sin esperar. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
+| `API_KEY` | (vacía) | Si se define, `/generate`, `/generate/stream` y `/v1/chat/completions` exigen `Authorization: Bearer <API_KEY>` (401 si falta o no coincide). `/health` queda abierta. Imprescindible con `BIND_ADDRESS=0.0.0.0`. |
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
 

@@ -1,0 +1,90 @@
+"""Autenticación opcional de la API con `API_KEY`.
+
+Sin la variable la API sigue abierta, como siempre: el puerto se publica en
+127.0.0.1. Con ella, las rutas que generan exigen `Authorization: Bearer`, que
+es la cabecera que ya mandan los clientes de OpenAI con su `api_key`.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+KEY = "s3creta-de-prueba"
+GENERATION_ROUTES = [
+    ("/generate", {"prompt": "hola", "max_new_tokens": 4}),
+    ("/generate/stream", {"prompt": "hola", "max_new_tokens": 4}),
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hola"}], "max_tokens": 4}),
+]
+
+
+@pytest.fixture
+def with_key(monkeypatch):
+    monkeypatch.setenv("API_KEY", KEY)
+
+
+class TestWithoutApiKey:
+    @pytest.mark.parametrize(("path", "body"), GENERATION_ROUTES, ids=lambda v: v if isinstance(v, str) else "")
+    def test_the_api_stays_open(self, client, monkeypatch, path, body):
+        monkeypatch.delenv("API_KEY", raising=False)
+
+        assert client.post(path, json=body).status_code == 200
+
+    def test_a_blank_key_is_no_key(self, client, monkeypatch):
+        monkeypatch.setenv("API_KEY", "   ")
+
+        assert client.post("/generate", json={"prompt": "hola"}).status_code == 200
+
+
+@pytest.mark.usefixtures("with_key")
+class TestWithApiKey:
+    @pytest.mark.parametrize(("path", "body"), GENERATION_ROUTES, ids=lambda v: v if isinstance(v, str) else "")
+    def test_the_right_bearer_token_is_served(self, client, path, body):
+        response = client.post(path, json=body, headers={"Authorization": f"Bearer {KEY}"})
+
+        assert response.status_code == 200
+
+    @pytest.mark.parametrize(("path", "body"), GENERATION_ROUTES, ids=lambda v: v if isinstance(v, str) else "")
+    @pytest.mark.parametrize(
+        "headers",
+        [{}, {"Authorization": "Bearer otra"}, {"Authorization": KEY}, {"Authorization": f"Basic {KEY}"}],
+        ids=["missing", "wrong", "no-scheme", "basic"],
+    )
+    def test_anything_else_is_a_401(self, client, path, body, headers):
+        response = client.post(path, json=body, headers=headers)
+
+        assert response.status_code == 401
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+
+    def test_the_scheme_is_case_insensitive(self, client):
+        response = client.post("/generate", json={"prompt": "hola"}, headers={"Authorization": f"bearer {KEY}"})
+
+        assert response.status_code == 200
+
+    def test_the_401_comes_before_the_body_is_validated(self, client):
+        """Sin clave no se describe el esquema: 401, no el 422 de pydantic."""
+        response = client.post("/generate", json={"max_new_tokens": -1})
+
+        assert response.status_code == 401
+
+    def test_the_v1_401_uses_the_openai_envelope(self, client):
+        response = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hola"}]})
+
+        assert response.status_code == 401
+        error = response.json()["error"]
+        assert error["code"] == 401
+        assert error["type"] == "invalid_request_error"
+        assert "API_KEY" in error["message"]
+
+    def test_outside_v1_the_401_keeps_the_fastapi_shape(self, client):
+        response = client.post("/generate", json={"prompt": "hola"})
+
+        assert "detail" in response.json()
+
+    def test_health_stays_open_for_the_compose_healthcheck(self, client):
+        assert client.get("/health").status_code == 200
+
+    def test_an_unknown_v1_route_also_gets_the_openai_envelope(self, client):
+        response = client.post("/v1/completions", json={})
+
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == 404
