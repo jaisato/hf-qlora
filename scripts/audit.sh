@@ -11,7 +11,20 @@
 # accelerate 1.15.0. Revisar la lista en cada actualización del lock:
 # `pip-audit` sin `--ignore-vuln` sobre requirements.lock dice cuáles siguen
 # abiertos.
-IGNORED_VULNS=()
+IGNORED_VULNS=(
+  # filelock 3.32.5: el arreglo (4.2.1) exige Python >= 3.11 y este lock se
+  # resuelve para 3.10 (la imagen CUDA de Ubuntu 22.04 trae 3.10), así que no
+  # hay versión instalable con arreglo; filelock 4.1.0, la última para 3.10,
+  # sigue afectada y añade CVE-2026-112906. Ninguno toca lo que se usa aquí:
+  # huggingface_hub y datasets usan FileLock (flock) y SoftFileLock sólo como
+  # reserva, nunca ReadWriteLock.
+  # ReadWriteLock (bloqueo lector/escritor sobre SQLite) en Linux:
+  CVE-2026-112940
+  # ReadWriteLock en Windows (la imagen y CI son Linux):
+  CVE-2026-112913
+  # Bloqueos "soft" en Windows (la imagen y CI son Linux):
+  CVE-2026-112907
+)
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
