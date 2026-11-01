@@ -173,6 +173,18 @@ def _configured_api_key() -> str | None:
     return value or None
 
 
+def _has_valid_api_key(request: Request) -> bool:
+    """True si no hay `API_KEY` o si la petición trae `Authorization: Bearer <API_KEY>`."""
+    expected = _configured_api_key()
+    if expected is None:
+        return True
+
+    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+    # compare_digest: el tiempo de la comparación no dice cuántos caracteres
+    # del principio coinciden.
+    return scheme.lower() == "bearer" and hmac.compare_digest(credentials.strip().encode(), expected.encode())
+
+
 def require_api_key(request: Request) -> None:
     """Exige `Authorization: Bearer <API_KEY>` cuando `API_KEY` está definida.
 
@@ -188,14 +200,7 @@ def require_api_key(request: Request) -> None:
     esquema a quien no debería verlo. `/health` queda fuera a propósito: lo
     consulta el healthcheck de compose, que no lleva credenciales.
     """
-    expected = _configured_api_key()
-    if expected is None:
-        return
-
-    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
-    # compare_digest: el tiempo de la comparación no dice cuántos caracteres
-    # del principio coinciden.
-    if scheme.lower() != "bearer" or not hmac.compare_digest(credentials.strip().encode(), expected.encode()):
+    if not _has_valid_api_key(request):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Falta la clave de la API o no es válida: envía Authorization: Bearer <API_KEY>.",
@@ -208,7 +213,7 @@ def _model_loaded() -> bool:
 
 
 @app.get("/health")
-def health(response: Response) -> dict[str, Any]:
+def health(request: Request, response: Response) -> dict[str, Any]:
     loaded = _model_loaded()
     loading = bool(state.get("loading"))
 
@@ -220,10 +225,17 @@ def health(response: Response) -> dict[str, Any]:
         if loading:
             response.headers["Retry-After"] = RETRY_AFTER_LOADING_S
 
+    summary = {"ok": loaded, "loaded": loaded, "loading": loading}
+
+    # Con `API_KEY`, /health sigue abierta para el healthcheck de compose (que
+    # sólo mira el código), pero el detalle es para quien trae la clave: el
+    # texto de la excepción de carga lleva rutas locales y nombres de repos, y
+    # el modelo, el adaptador y la GPU dicen a cualquiera de la red qué se sirve.
+    if not _has_valid_api_key(request):
+        return summary
+
     return {
-        "ok": loaded,
-        "loaded": loaded,
-        "loading": loading,
+        **summary,
         "error": state.get("load_error"),
         "cuda": torch.cuda.is_available(),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,

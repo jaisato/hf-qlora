@@ -23,6 +23,11 @@ def with_key(monkeypatch):
 
 
 class TestWithoutApiKey:
+    def test_health_shows_the_details(self, client, monkeypatch):
+        monkeypatch.delenv("API_KEY", raising=False)
+
+        assert "base_model_id" in client.get("/health").json()
+
     @pytest.mark.parametrize(("path", "body"), GENERATION_ROUTES, ids=lambda v: v if isinstance(v, str) else "")
     def test_the_api_stays_open(self, client, monkeypatch, path, body):
         monkeypatch.delenv("API_KEY", raising=False)
@@ -82,6 +87,17 @@ class TestWithApiKey:
 
     def test_health_stays_open_for_the_compose_healthcheck(self, client):
         assert client.get("/health").status_code == 200
+
+    def test_health_without_the_key_hides_the_details(self, client):
+        body = client.get("/health").json()
+
+        assert body == {"ok": True, "loaded": True, "loading": False}
+
+    def test_health_with_the_key_shows_the_details(self, client):
+        body = client.get("/health", headers={"Authorization": f"Bearer {KEY}"}).json()
+
+        assert body["ok"] is True
+        assert {"error", "cuda", "gpu", "base_model_id", "adapter"} <= body.keys()
 
     def test_an_unknown_v1_route_also_gets_the_openai_envelope(self, client):
         response = client.post("/v1/completions", json={})
