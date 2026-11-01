@@ -221,7 +221,9 @@ equipo de la red, o si con Docker Engine dentro de WSL2 Windows no ve `localhost
 En ese caso define también `API_KEY` en `.env`: sin ella cualquiera que llegue al
 puerto puede ocupar la GPU. Con `API_KEY` las rutas que generan (`/generate`,
 `/generate/stream`, `/v1/chat/completions`) exigen `Authorization: Bearer <API_KEY>`
-y responden **401** sin ella; `/health` sigue abierta para el healthcheck de compose.
+y responden **401** sin ella; `/health` sigue abierta para el healthcheck de compose,
+pero sin la clave sólo devuelve `ok`, `loaded` y `loading` (el modelo, el adaptador, la GPU y el
+error de carga, sólo con `Authorization: Bearer <API_KEY>`).
 
 Prueba:
 
@@ -385,7 +387,7 @@ llega también en el sobre de OpenAI.
 | `ATTN_IMPLEMENTATION` | `sdpa` | Implementación de atención (`sdpa`, `eager`, `flash_attention_2`). |
 | `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. `0` es «sin cola»: se atiende si el turno está libre y se rechaza al instante si no lo está, sin esperar. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
-| `API_KEY` | (vacía) | Si se define, `/generate`, `/generate/stream` y `/v1/chat/completions` exigen `Authorization: Bearer <API_KEY>` (401 si falta o no coincide). `/health` queda abierta. Imprescindible con `BIND_ADDRESS=0.0.0.0`. |
+| `API_KEY` | (vacía) | Si se define, `/generate`, `/generate/stream` y `/v1/chat/completions` exigen `Authorization: Bearer <API_KEY>` (401 si falta o no coincide). `/health` queda abierta, pero sin la clave sólo dice `ok`/`loaded`/`loading`. Imprescindible con `BIND_ADDRESS=0.0.0.0`. |
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.
 
