@@ -24,6 +24,28 @@ IGNORED_VULNS=(
   CVE-2026-112913
   # Bloqueos "soft" en Windows (la imagen y CI son Linux):
   CVE-2026-112907
+  # Lote del 30-10 contra la misma rama 3.x, también con arreglo sólo en 4.2.1
+  # (o 4.0.9), inalcanzable desde 3.10. Lo que esta pila usa en Linux es
+  # FileLock -> UnixFileLock (flock) sobre las cachés de HF_HOME y de torch.
+  # UnixFileLock vacía (y con `mode`, cambia permisos de) el fichero regular que
+  # encuentre en la ruta del bloqueo, aunque sea un enlace plantado: exige que
+  # otro usuario pueda crear nombres en el directorio de la caché, y aquí es
+  # /home/app/.cache (de `app`, único usuario del contenedor) o ~/.cache en el
+  # host. Se retira en cuanto la imagen pase a un Python >= 3.11:
+  CVE-2026-112909
+  # SoftFileLock / MarkerSoftFileLock / SoftFileLease, y FileLock sólo si cae a
+  # "soft" por ENOSYS (sistemas de ficheros sin flock); en ext4/overlayfs no:
+  CVE-2026-112939
+  CVE-2026-112935
+  # StrictSoftFileLock y SoftReadWriteLock: no los usa ninguna dependencia:
+  CVE-2026-112938
+  CVE-2026-112911
+  CVE-2026-112908
+  # ReadWriteLock sobre SQLite (symlink y PRAGMA por adquisición): no se usa:
+  CVE-2026-112936
+  CVE-2026-112915
+  # `mode` ignorado en Windows (la imagen y CI son Linux):
+  CVE-2026-112910
 )
 
 set -euo pipefail
