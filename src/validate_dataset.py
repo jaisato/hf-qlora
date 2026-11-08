@@ -94,6 +94,11 @@ class FileReport:
     duplicates: list[dict[str, Any]] = field(default_factory=list)
     duplicate_rows: int = 0
     lengths: dict[str, Any] = field(default_factory=dict)
+    # Filas de este fichero (el de evaluación) que también están en el de train.
+    overlap_with: str | None = None
+    overlap_lines: list[int] = field(default_factory=list)
+    # (prompt, respuesta) -> líneas: lo que compara `mark_overlap` entre ficheros.
+    row_keys: dict[tuple[str, str], list[int]] = field(default_factory=dict, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -118,6 +123,11 @@ class FileReport:
             "problems": [problem.to_dict() for problem in self.problems],
             "duplicate_rows": self.duplicate_rows,
             "duplicates": self.duplicates,
+            "overlap_with_train": (
+                {"train_file": self.overlap_with, "rows": len(self.overlap_lines), "lines": self.overlap_lines}
+                if self.overlap_with is not None
+                else None
+            ),
             "lengths": self.lengths,
         }
 
@@ -299,7 +309,24 @@ def validate_file(
     ]
     report.duplicate_rows = sum(group["count"] - 1 for group in report.duplicates)
     report.lengths = _length_report(lengths, counter.unit, max_length)
+    report.row_keys = dict(seen)
     return report
+
+
+def mark_overlap(train: FileReport, evaluation: FileReport) -> None:
+    """Anota en `evaluation` las filas que también están en `train`.
+
+    Una fila de evaluación que es, tal cual (mismo prompt y misma respuesta), una fila
+    de entrenamiento mide memoria y no generalización: la `eval_loss` del entrenamiento
+    y la perplejidad de `src.evaluate` bajan sin que el modelo haya aprendido nada que
+    sirva fuera del train. Los duplicados *dentro* de cada fichero ya se contaban; entre
+    los dos ficheros no se miraba, y es justo el caso de un eval sacado del mismo volcado
+    que el train. Es un aviso, como los duplicados: no impide entrenar.
+    """
+    evaluation.overlap_with = train.path
+    evaluation.overlap_lines = sorted(
+        line for key, lines in evaluation.row_keys.items() if key in train.row_keys for line in lines
+    )
 
 
 def _require_non_empty(prompt: list[dict[str, Any]], completion: list[dict[str, Any]]) -> None:
@@ -367,6 +394,14 @@ def _print_report(report: FileReport, max_errors: int) -> None:
     if report.duplicate_rows:
         shown = ", ".join(str(group["lines"]) for group in report.duplicates[:5])
         print(f"  duplicados: {report.duplicate_rows} filas repetidas (líneas {shown}…)")
+
+    if report.overlap_lines:
+        shown = ", ".join(str(line) for line in report.overlap_lines[:10])
+        more = "…" if len(report.overlap_lines) > 10 else ""
+        print(
+            f"  fuga train/eval: {len(report.overlap_lines)} filas también están en {report.overlap_with} "
+            f"(líneas {shown}{more}); la evaluación las mide como si fueran nuevas"
+        )
 
     if report.rows == 0:
         print("  ERRORES: el fichero no tiene ninguna fila: no hay nada que entrenar")
@@ -443,6 +478,9 @@ def main(argv: list[str] | None = None) -> int:
             max_errors=args.max_errors,
         )
     )
+    if len(reports) == 2:
+        # `_files_to_check` devuelve [train, eval] cuando hay los dos.
+        mark_overlap(reports[0], reports[1])
     ok = all(report.ok for report in reports)
 
     if args.json:
