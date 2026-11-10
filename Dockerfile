@@ -47,6 +47,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv python3-pip python3-dev \
     git git-lfs curl ca-certificates build-essential tini \
     && rm -rf /var/lib/apt/lists/* \
+    # Ubuntu 24.04 reserva UID/GID 1000 para su usuario de imagen `ubuntu`.
+    # Se sustituye por `app`; los UID/GID configurables conservan su contrato.
+    && if getent passwd ubuntu > /dev/null; then userdel --remove ubuntu; fi \
+    && if getent group ubuntu > /dev/null; then groupdel ubuntu; fi \
     && groupadd --gid "${APP_GID}" app \
     && useradd --uid "${APP_UID}" --gid app --create-home --shell /bin/bash app \
     && python3 -m venv /opt/venv
