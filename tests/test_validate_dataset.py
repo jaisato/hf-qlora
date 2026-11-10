@@ -496,3 +496,71 @@ class TestCommand:
         assert main(["--config", str(config)]) == 0
 
         assert "ninguna fila supera training.max_length=4096" in capsys.readouterr().out
+
+
+class TestTrainEvalOverlap:
+    """Filas de evaluación que son, tal cual, filas de entrenamiento."""
+
+    def test_the_eval_rows_already_in_train_are_named_by_line(self, tmp_path, capsys):
+        write_jsonl(tmp_path, GOOD_ROWS)
+        fresh = {"prompt": "¿Qué es un adaptador?", "completion": "Pesos pequeños sobre el modelo base."}
+        # La segunda fila de eval es la primera de train con otro formato de columnas: la
+        # comparación es sobre la conversación ya convertida, no sobre el JSON.
+        same_as_train = {"prompt": "¿Qué es LoRA?", "completion": "Una técnica de adaptación."}
+        write_jsonl(tmp_path, [fresh, same_as_train, GOOD_ROWS[2]], name="eval.jsonl")
+        config = write_config(tmp_path, {"dataset": {"eval_file": str(tmp_path / "eval.jsonl")}})
+
+        # Es un aviso, como los duplicados: el dataset se puede entrenar igual.
+        assert main(["--config", str(config), "--tokenizer", "none", "--json"]) == 0
+
+        files = json.loads(capsys.readouterr().out)["files"]
+        assert files[0]["overlap_with_train"] is None
+        assert files[1]["overlap_with_train"] == {
+            "train_file": str(tmp_path / "train.jsonl"),
+            "rows": 2,
+            "lines": [2, 3],
+        }
+
+    def test_the_text_report_warns_about_the_leak(self, tmp_path, capsys):
+        write_jsonl(tmp_path, GOOD_ROWS)
+        write_jsonl(tmp_path, [GOOD_ROWS[1]], name="eval.jsonl")
+
+        args = ["--config", str(tmp_path / "nope.yaml"), "--train-file", str(tmp_path / "train.jsonl")]
+        assert main([*args, "--eval-file", str(tmp_path / "eval.jsonl")]) == 0
+
+        assert "fuga train/eval: 1 filas también están en" in capsys.readouterr().out
+
+    def test_disjoint_files_report_no_overlap(self, tmp_path, capsys):
+        write_jsonl(tmp_path, GOOD_ROWS[:1])
+        write_jsonl(tmp_path, GOOD_ROWS[1:], name="eval.jsonl")
+        config = write_config(tmp_path, {"dataset": {"eval_file": str(tmp_path / "eval.jsonl")}})
+
+        assert main(["--config", str(config), "--tokenizer", "none", "--json"]) == 0
+
+        files = json.loads(capsys.readouterr().out)["files"]
+        assert files[1]["overlap_with_train"]["rows"] == 0
+
+    @pytest.mark.parametrize("system_prompt", [None, "Eres un asistente."])
+    def test_same_text_in_other_turns_is_not_a_leak(self, tmp_path, capsys, system_prompt):
+        # Los contenidos unidos con saltos de línea coinciden ("a\nb\nc" -> "d"), pero son
+        # conversaciones distintas: tres turnos en train y un solo turno user de tres líneas
+        # en eval. La plantilla de chat las renderiza distinto, así que no hay fuga.
+        three_turns = {
+            "messages": [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+                {"role": "user", "content": "c"},
+                {"role": "assistant", "content": "d"},
+            ]
+        }
+        one_turn = {"messages": [{"role": "user", "content": "a\nb\nc"}, {"role": "assistant", "content": "d"}]}
+        write_jsonl(tmp_path, [three_turns])
+        # La segunda fila de eval sí es la de train, tal cual: esa fuga se sigue avisando.
+        write_jsonl(tmp_path, [one_turn, three_turns], name="eval.jsonl")
+        dataset = {"eval_file": str(tmp_path / "eval.jsonl"), "system_prompt": system_prompt}
+        config = write_config(tmp_path, {"dataset": dataset})
+
+        assert main(["--config", str(config), "--tokenizer", "none", "--json"]) == 0
+
+        files = json.loads(capsys.readouterr().out)["files"]
+        assert files[1]["overlap_with_train"]["lines"] == [2]
