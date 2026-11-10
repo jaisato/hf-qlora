@@ -78,6 +78,7 @@ COPY --chown=app:app . /workspace
 # Los directorios de caché existen ya con el propietario correcto: un volumen
 # con nombre que se monte ahí hereda ese propietario al crearse.
 RUN mkdir -p /home/app/.cache/huggingface /home/app/.cache/torch \
+    && chown app:app /workspace \
     && chown -R app:app /home/app/.cache
 
 USER app
