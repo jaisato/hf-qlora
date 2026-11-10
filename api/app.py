@@ -381,7 +381,7 @@ async def _take_generation_slot() -> None:
 
     try:
         await asyncio.wait_for(generation_slot.acquire(), timeout=GENERATION_QUEUE_TIMEOUT_S)
-    except (asyncio.TimeoutError, TimeoutError):
+    except TimeoutError:
         raise HTTPException(
             status_code=503,
             detail="El modelo está ocupado; inténtalo de nuevo.",
