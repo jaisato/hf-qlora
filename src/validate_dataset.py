@@ -73,6 +73,10 @@ _ERROR_KINDS: tuple[tuple[type[DatasetRowError], str], ...] = (
 
 PERCENTILES = (50, 90, 95, 99)
 
+# Una conversación ya convertida, para compararla entre ficheros: el (rol, contenido) de
+# cada mensaje del prompt y de la respuesta.
+RowKey = tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]
+
 
 @dataclass
 class RowProblem:
@@ -97,8 +101,8 @@ class FileReport:
     # Filas de este fichero (el de evaluación) que también están en el de train.
     overlap_with: str | None = None
     overlap_lines: list[int] = field(default_factory=list)
-    # (prompt, respuesta) -> líneas: lo que compara `mark_overlap` entre ficheros.
-    row_keys: dict[tuple[str, str], list[int]] = field(default_factory=dict, repr=False)
+    # Conversación convertida -> líneas: lo que compara `mark_overlap` entre ficheros.
+    row_keys: dict[RowKey, list[int]] = field(default_factory=dict, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -213,6 +217,17 @@ def _texts(messages: list[dict[str, Any]]) -> list[str]:
     return [str(message.get("content") or "") for message in messages]
 
 
+def _turns(messages: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
+    """El (rol, contenido) de cada mensaje, en orden.
+
+    Unir sólo los contenidos con saltos de línea pierde los roles y dónde acaba cada
+    mensaje: `user a, assistant b, user c` y un único turno `user` con el texto
+    `a\\nb\\nc` quedan iguales, y son conversaciones que la plantilla de chat renderiza
+    distinto.
+    """
+    return tuple((str(message.get("role")), text) for message, text in zip(messages, _texts(messages), strict=True))
+
+
 def _percentile(values: list[int], percentile: float) -> int:
     """Percentil por interpolación lineal, como `numpy.percentile` (que no es dependencia)."""
     if not values:
@@ -303,13 +318,13 @@ def validate_file(
 
         lengths.append(counter.measure(prompt, completion))
         seen[("\n".join(_texts(prompt)), "\n".join(_texts(completion)))].append(line)
+        report.row_keys.setdefault((_turns(prompt), _turns(completion)), []).append(line)
 
     report.duplicates = [
         {"lines": lines, "count": len(lines)} for lines in sorted(seen.values(), key=min) if len(lines) > 1
     ]
     report.duplicate_rows = sum(group["count"] - 1 for group in report.duplicates)
     report.lengths = _length_report(lengths, counter.unit, max_length)
-    report.row_keys = dict(seen)
     return report
 
 

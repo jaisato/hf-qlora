@@ -539,3 +539,28 @@ class TestTrainEvalOverlap:
 
         files = json.loads(capsys.readouterr().out)["files"]
         assert files[1]["overlap_with_train"]["rows"] == 0
+
+    @pytest.mark.parametrize("system_prompt", [None, "Eres un asistente."])
+    def test_same_text_in_other_turns_is_not_a_leak(self, tmp_path, capsys, system_prompt):
+        # Los contenidos unidos con saltos de línea coinciden ("a\nb\nc" -> "d"), pero son
+        # conversaciones distintas: tres turnos en train y un solo turno user de tres líneas
+        # en eval. La plantilla de chat las renderiza distinto, así que no hay fuga.
+        three_turns = {
+            "messages": [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+                {"role": "user", "content": "c"},
+                {"role": "assistant", "content": "d"},
+            ]
+        }
+        one_turn = {"messages": [{"role": "user", "content": "a\nb\nc"}, {"role": "assistant", "content": "d"}]}
+        write_jsonl(tmp_path, [three_turns])
+        # La segunda fila de eval sí es la de train, tal cual: esa fuga se sigue avisando.
+        write_jsonl(tmp_path, [one_turn, three_turns], name="eval.jsonl")
+        dataset = {"eval_file": str(tmp_path / "eval.jsonl"), "system_prompt": system_prompt}
+        config = write_config(tmp_path, {"dataset": dataset})
+
+        assert main(["--config", str(config), "--tokenizer", "none", "--json"]) == 0
+
+        files = json.loads(capsys.readouterr().out)["files"]
+        assert files[1]["overlap_with_train"]["lines"] == [2]
