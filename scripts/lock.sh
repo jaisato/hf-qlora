@@ -65,7 +65,7 @@ done
 
 uv pip compile requirements.txt \
   --constraint requirements-torch.txt \
-  --python-version 3.10 \
+  --python-version 3.12 \
   --python-platform x86_64-unknown-linux-gnu \
   --output-file requirements.lock \
   "${args[@]}" \

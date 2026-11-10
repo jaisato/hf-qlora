@@ -151,6 +151,9 @@ Medido el 4 de octubre de 2026 en una RTX 4070 Laptop de 8 GB (8188 MiB) bajo WS
 pila del lock: torch 2.13.0+cu129, transformers 5.16.1, trl 0.29.1, peft
 0.20.0, bitsandbytes 0.50.2 y Python 3.10.
 
+Estas mediciones son históricas: la imagen actual usa Python 3.12 y CUDA
+12.9.1. La migración no vuelve a medir los perfiles completos de entrenamiento.
+
 Cada perfil se ejecutó con `src.train.main` sin tocar ninguna palanca de
 memoria. Solo cambiaron cinco cosas:
 

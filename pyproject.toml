@@ -2,7 +2,7 @@
 # requirements*.txt (ver README), no como paquete.
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 120
 extend-exclude = ["outputs", "wandb"]
 
@@ -31,7 +31,7 @@ ignore = [
 known-first-party = ["src", "api"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.12"
 files = ["src", "api"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true

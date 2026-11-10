@@ -28,6 +28,9 @@ accelerate>=1.15.0,<2.0.0
 peft>=0.20.0,<1.0.0
 trl>=0.29.0,<1.0.0
 bitsandbytes>=0.45.0,<1.0.0
+# El arreglo completo de los avisos de la rama 3.x exige Python >=3.11.
+# La imagen y el lock usan Python 3.12; no se aceptan excepciones de seguridad.
+filelock>=4.2.1,<5.0.0
 # transformers 5.x exige huggingface_hub 1.x, así que la cota anterior
 # (<1.0.0) no tenía intersección con él y la instalación terminaba en
 # ResolutionImpossible. Lo que este kit importa del paquete (create_repo,

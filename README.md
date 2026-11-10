@@ -699,7 +699,7 @@ make test RUNNER=
 | Fichero | Qué es |
 |---------|--------|
 | `requirements.txt` | Dependencias de ejecución con cotas (`transformers>=5.10,<6`, `datasets>=5.0.1,<6`, `trl<1`, `huggingface_hub>=1.5,<2`, ...). |
-| `requirements.lock` | Resolución exacta de las anteriores para Python 3.10/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
+| `requirements.lock` | Resolución exacta de las anteriores para Python 3.12/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
 | `requirements-torch.txt` | Versión de torch (2.13.0). Se instala aparte con el wheel de la plataforma (cu129 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
 | `requirements-dev.txt` | Herramientas (pytest, ruff, mypy, pip-audit, uv) y las dependencias ligeras que importan los tests. |
 
@@ -712,6 +712,32 @@ nada usa). `scripts/lock.sh` las excluye por nombre en sus dos generaciones
 (`nvidia-*-cu12` y `triton` hasta torch 2.8; `cuda-toolkit`, `cuda-bindings`
 y `nvidia-*` con o sin sufijo `-cu13` desde 2.9), y
 `tests/test_project_layout.py` falla si el lock vuelve a emitir alguna.
+
+#### Python, CUDA y bloqueos de caché
+
+La imagen usa Ubuntu 24.04 con Python 3.12 (incluidas sus cabeceras), CUDA
+12.9.1 y torch 2.13.0 del índice cu129. El lock se resuelve para Python 3.12;
+la suite ligera cubre Python 3.12 y 3.13. Python 3.10/3.11 deja de ser una
+plataforma soportada por esta imagen y este lock. En instalaciones locales,
+crea un entorno nuevo con `python3.12 -m venv .venv` y reinstala dependencias.
+
+`filelock>=4.2.1,<5` permite retirar las doce excepciones de la rama 3.x.
+`make audit` comprueba el lock y las dependencias ligeras sin ignorar avisos.
+El build ejecuta `pip check`; cambiar `CUDA_IMAGE` exige conservar Python
+3.12 y sus cabeceras para los kernels compilados por Triton.
+
+Para validar la imagen sin descargar modelos ni ejecutar un entrenamiento:
+
+```bash
+docker compose build tools
+docker compose run --rm tools python -m pip check
+docker compose run --rm -e REQUIRE_HEAVY_DEPS=1 -e CUDA_VISIBLE_DEVICES= tools pytest tests/heavy/test_real_stack_smoke.py -q
+docker compose run --rm -e REQUIRE_CUDA=1 test-gpu pytest tests/heavy/test_cuda_smoke.py -q
+```
+
+La prueba CUDA verifica matmul/autograd, cuantización NF4 y un kernel de
+Triton en la GPU. Si se exige CUDA y no está disponible, falla. Las pruebas
+pesadas de CPU también se ejecutan en las PR antes de fusionarlas.
 
 #### Migración a transformers 5
 
@@ -745,13 +771,13 @@ Para otro índice o imagen base, usa los `build args` `PYTORCH_CUDA_INDEX` y
 
 `.github/workflows/ci.yml` ejecuta en cada push y pull request:
 
-- **Python**, el workflow reutilizable [`python-ci`](https://github.com/jaisato/.github/blob/main/.github/workflows/python-ci.yml) de `jaisato/.github`: `ruff check` y `ruff format --check` (job *Lint*), `mypy src api` (*Tipos*) y la suite ligera con cobertura mínima del 80 % en Python 3.10, 3.11 y 3.12 (*Tests*). Instala sólo `requirements-dev.txt`, sin torch ni la pila de ML.
+- **Python**, el workflow reutilizable [`python-ci`](https://github.com/jaisato/.github/blob/main/.github/workflows/python-ci.yml) de `jaisato/.github`: `ruff check` y `ruff format --check` (job *Lint*), `mypy src api` (*Tipos*) y la suite ligera con cobertura mínima del 80 % en Python 3.12 y 3.13 (*Tests*). Instala sólo `requirements-dev.txt`, sin torch ni la pila de ML.
 - **hadolint + actionlint**: `hadolint` sobre el Dockerfile y `actionlint` sobre los workflows, que el reutilizable no cubre.
 - **heavy-cpu**: instala torch CPU y la pila real (trl, transformers, peft, datasets) desde el lock y ejecuta `tests/heavy`, que con un modelo diminuto construye el `SFTConfig` real con los argumentos de `src/train.py`, normaliza `data/*.jsonl` con `datasets` y recorre carga, generación, streaming (`TextIteratorStreamer` y el criterio de parada), evaluación (pérdida con etiquetas enmascaradas), inferencia por lotes (relleno a la izquierda real), fusión y los endpoints de la API. Es el único sitio que puede detectar un argumento que trl no acepta, o que la pila deje de admitir algo de lo que dependen esas rutas.
 
 No se construye la imagen CUDA en CI (pesa demasiado para los runners; el build del reutilizable queda desactivado); el Dockerfile se valida con hadolint. Las acciones de terceros van ancladas a un SHA, con la versión en un comentario, y la imagen de actionlint a un digest.
 
-`.github/workflows/audit.yml` ejecuta `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (`scripts/audit.sh`, donde viven los avisos aceptados con su motivo). Corre en cada push y pull request y, además, cada lunes por programación: un aviso publicado contra una versión que el lock ya fija llega sin ningún commit, y sólo una ejecución programada lo pone en rojo. GitHub desactiva los workflows programados tras 60 días sin commits y avisa por correo; se reactivan desde la pestaña Actions. No usa el pip-audit del reutilizable, que hace una sola pasada: aquí son dos (el lock con `--no-deps`, para no resolver torch, y `requirements-dev.txt`) con una lista de avisos aceptados que comparten CI y `make audit`.
+`.github/workflows/audit.yml` ejecuta `pip-audit` sobre `requirements.lock` y el entorno de desarrollo (`scripts/audit.sh`, sin excepciones de vulnerabilidades). Corre en cada push y pull request y, además, el día 1 de cada mes por programación: un aviso publicado contra una versión que el lock ya fija llega sin ningún commit, y sólo una ejecución programada lo pone en rojo. GitHub desactiva los workflows programados tras 60 días sin commits y avisa por correo; se reactivan desde la pestaña Actions. No usa el pip-audit del reutilizable, que hace una sola pasada: aquí son dos (el lock con `--no-deps`, para no resolver torch, y `requirements-dev.txt`) sin lista de avisos ignorados, tanto en CI como en `make audit`.
 
 ## Estructura
 

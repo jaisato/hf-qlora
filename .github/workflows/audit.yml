@@ -1,10 +1,10 @@
 name: Dependency audit
 
 # Avisos de seguridad conocidos contra lo que fija el lock. Corre en cada push
-# y pull request, como el resto de CI, y además una vez a la semana por sí
+# y pull request, como el resto de CI, y además una vez al mes por sí
 # solo: un aviso publicado contra una versión que el lock ya fija llega sin
-# ningún commit, y sólo una ejecución programada lo pone en rojo. Los avisos
-# aceptados, con su motivo, están en scripts/audit.sh.
+# ningún commit, y sólo una ejecución programada lo pone en rojo. scripts/audit.sh no ignora
+# ningún aviso de vulnerabilidad.
 #
 # GitHub desactiva los workflows programados en un repositorio sin commits
 # durante 60 días y avisa por correo; se reactivan desde la pestaña Actions.
@@ -12,8 +12,8 @@ name: Dependency audit
 # No usa el job de pip-audit del workflow reutilizable (ci.yml lo llama con
 # run-pip-audit: false): aquél hace una sola pasada de pip-audit, y ésta son
 # dos -el lock con --no-deps, para no resolver torch y sus librerías CUDA, y
-# requirements-dev.txt resuelto- con la lista de avisos aceptados que comparte
-# con `make audit`. Además, llamar al reutilizable desde la ejecución semanal
+# requirements-dev.txt resuelto- sin excepciones, igual que
+# `make audit`. Además, llamar al reutilizable desde la ejecución mensual
 # arrastraría también su lint y sus tests.
 on:
   push:
