@@ -2,7 +2,7 @@
 failure-threshold: warning
 ignored:
   # DL3006: la imagen base viene de `ARG CUDA_IMAGE`, cuyo valor por defecto sí
-  # lleva etiqueta (nvidia/cuda:12.8.0-...). hadolint no ve a través del ARG.
+  # lleva etiqueta (nvidia/cuda:12.9.1-...). hadolint no ve a través del ARG.
   - DL3006
   # DL3008: fijar versiones de paquetes apt de Ubuntu se rompe en cuanto el
   # espejo las retira; la imagen base ya fija la distribución.
