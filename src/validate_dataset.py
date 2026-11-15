@@ -31,7 +31,7 @@ import argparse
 import json
 import math
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,8 +73,8 @@ _ERROR_KINDS: tuple[tuple[type[DatasetRowError], str], ...] = (
 
 PERCENTILES = (50, 90, 95, 99)
 
-# Una conversación ya convertida, para compararla entre ficheros: el (rol, contenido) de
-# cada mensaje del prompt y de la respuesta.
+# Una conversación ya convertida, para compararla dentro de un fichero y entre ficheros:
+# el (rol, contenido) de cada mensaje del prompt y de la respuesta.
 RowKey = tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]
 
 
@@ -101,7 +101,8 @@ class FileReport:
     # Filas de este fichero (el de evaluación) que también están en el de train.
     overlap_with: str | None = None
     overlap_lines: list[int] = field(default_factory=list)
-    # Conversación convertida -> líneas: lo que compara `mark_overlap` entre ficheros.
+    # Conversación convertida -> líneas: de aquí salen los duplicados del fichero y lo que
+    # compara `mark_overlap` entre ficheros.
     row_keys: dict[RowKey, list[int]] = field(default_factory=dict, repr=False)
 
     @property
@@ -296,7 +297,6 @@ def validate_file(
             report.problems.append(problem)
 
     lengths: list[int] = []
-    seen: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
 
     for source, row in zip(rows, align_schema([row.value for row in rows]), strict=True):
         line = source.line
@@ -317,11 +317,14 @@ def validate_file(
             continue
 
         lengths.append(counter.measure(prompt, completion))
-        seen[("\n".join(_texts(prompt)), "\n".join(_texts(completion)))].append(line)
         report.row_keys.setdefault((_turns(prompt), _turns(completion)), []).append(line)
 
+    # La misma clave que la fuga train/eval. Unir los contenidos con saltos de línea
+    # perdía los roles y dónde acaba cada turno, así que una fila de tres turnos y otra
+    # con un único turno user de tres líneas, con la misma respuesta, salían como
+    # duplicados sin serlo.
     report.duplicates = [
-        {"lines": lines, "count": len(lines)} for lines in sorted(seen.values(), key=min) if len(lines) > 1
+        {"lines": lines, "count": len(lines)} for lines in sorted(report.row_keys.values(), key=min) if len(lines) > 1
     ]
     report.duplicate_rows = sum(group["count"] - 1 for group in report.duplicates)
     report.lengths = _length_report(lengths, counter.unit, max_length)

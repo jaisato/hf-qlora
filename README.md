@@ -564,7 +564,8 @@ Recorre cada fila con la misma función que el entrenamiento
   papeles que no alternan, una respuesta objetivo con más de un turno
   `assistant` (pegada al prompt rompe la alternancia que exigen las plantillas
   estrictas), columnas que no encajan con ningún formato;
-- **duplicados**, agrupados por las líneas que comparten prompt y respuesta;
+- **duplicados**, agrupados por las líneas que comparten prompt y respuesta (el rol y
+  el contenido de cada mensaje, la misma comparación que la fuga train/eval);
 - **fuga train/eval**: con `dataset.eval_file` (o `--train-file` y `--eval-file`), las
   filas de evaluación que ya están en el train con el mismo prompt y la misma respuesta,
   por número de línea. Es un aviso, como los duplicados, pero la `eval_loss` y la
