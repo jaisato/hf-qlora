@@ -264,6 +264,36 @@ class TestValidateFile:
         assert report.duplicate_rows == 2
         assert report.duplicates == [{"lines": [1, 3, 4], "count": 3}]
 
+    def test_same_text_in_other_turns_is_not_a_duplicate(self, tmp_path):
+        # Los contenidos unidos con saltos de línea coinciden ("a\nb\nc" -> "d"), pero son
+        # conversaciones distintas: tres turnos y un solo turno user de tres líneas. La
+        # plantilla de chat las renderiza distinto, como en la fuga train/eval.
+        three_turns = {
+            "messages": [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+                {"role": "user", "content": "c"},
+                {"role": "assistant", "content": "d"},
+            ]
+        }
+        one_turn = {"messages": [{"role": "user", "content": "a\nb\nc"}, {"role": "assistant", "content": "d"}]}
+
+        report = validate_file(write_jsonl(tmp_path, [three_turns, one_turn, three_turns]))
+
+        assert report.duplicates == [{"lines": [1, 3], "count": 2}]
+        assert report.duplicate_rows == 1
+
+    def test_the_same_conversation_in_two_formats_is_a_duplicate(self, tmp_path):
+        # instruction/output y prompt/completion se convierten a la misma conversación.
+        rows = [
+            {"instruction": "¿Qué es LoRA?", "output": "Una técnica."},
+            {"prompt": "¿Qué es LoRA?", "completion": "Una técnica."},
+        ]
+
+        report = validate_file(write_jsonl(tmp_path, rows))
+
+        assert report.duplicates == [{"lines": [1, 2], "count": 2}]
+
     def test_the_system_prompt_does_not_hide_a_missing_user_turn(self, tmp_path):
         rows = [{"messages": [{"role": "assistant", "content": "Solo respuesta"}]}]
 
