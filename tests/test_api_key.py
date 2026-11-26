@@ -60,6 +60,20 @@ class TestWithApiKey:
         assert response.status_code == 401
         assert response.headers["WWW-Authenticate"] == "Bearer"
 
+    def test_a_non_ascii_key_sent_in_utf8_is_served(self, client, monkeypatch):
+        """La clave correcta daba 401: Starlette decodifica la cabecera como latin-1 y se
+        comparaba el mojibake recodificado en UTF-8 con la clave en UTF-8."""
+        monkeypatch.setenv("API_KEY", "clave-ñ-2026")
+
+        def status_with(raw: bytes) -> int:
+            headers = {"Authorization": b"Bearer " + raw}
+            return client.post("/generate", json={"prompt": "hola"}, headers=headers).status_code
+
+        assert status_with("clave-ñ-2026".encode()) == 200
+        assert status_with("clave-ñ-2026".encode("latin-1")) == 200
+        assert status_with(b"clave-n-2026") == 401
+        assert status_with("clave-ñ-2027".encode()) == 401
+
     def test_the_scheme_is_case_insensitive(self, client):
         response = client.post("/generate", json={"prompt": "hola"}, headers={"Authorization": f"bearer {KEY}"})
 

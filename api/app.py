@@ -181,8 +181,17 @@ def _has_valid_api_key(request: Request) -> bool:
 
     scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
     # compare_digest: el tiempo de la comparación no dice cuántos caracteres
-    # del principio coinciden.
-    return scheme.lower() == "bearer" and hmac.compare_digest(credentials.strip().encode(), expected.encode())
+    # del principio coinciden. Starlette decodifica las cabeceras como latin-1:
+    # una clave no ASCII que el cliente envía en UTF-8 (el SDK de OpenAI, curl)
+    # llega como mojibake y solo recupera sus bytes al codificarla otra vez en
+    # latin-1. Se compara con la clave en UTF-8 y, si cabe, en latin-1, sin
+    # cortocircuito entre las dos.
+    received = credentials.strip().encode("latin-1", errors="replace")
+    candidates = [expected.encode("utf-8")]
+    with contextlib.suppress(UnicodeEncodeError):
+        candidates.append(expected.encode("latin-1"))
+    matches = [hmac.compare_digest(received, candidate) for candidate in candidates]
+    return scheme.lower() == "bearer" and any(matches)
 
 
 def require_api_key(request: Request) -> None:
