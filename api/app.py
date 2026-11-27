@@ -185,8 +185,9 @@ def _has_valid_api_key(request: Request) -> bool:
     # una clave no ASCII que el cliente envía en UTF-8 (el SDK de OpenAI, curl)
     # llega como mojibake y solo recupera sus bytes al codificarla otra vez en
     # latin-1. Se compara con la clave en UTF-8 y, si cabe, en latin-1, sin
-    # cortocircuito entre las dos.
-    received = credentials.strip().encode("latin-1", errors="replace")
+    # cortocircuito entre las dos. El strip va sobre los bytes (solo espacios
+    # ASCII): el de la cadena se comía los 0xA0/0x85 finales de «à» o «Å».
+    received = credentials.encode("latin-1", errors="replace").strip()
     candidates = [expected.encode("utf-8")]
     with contextlib.suppress(UnicodeEncodeError):
         candidates.append(expected.encode("latin-1"))

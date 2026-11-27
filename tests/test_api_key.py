@@ -74,6 +74,15 @@ class TestWithApiKey:
         assert status_with(b"clave-n-2026") == 401
         assert status_with("clave-ñ-2027".encode()) == 401
 
+    @pytest.mark.parametrize("key", ["clave-està", "clave-Å"])
+    def test_a_non_ascii_key_ending_in_a_latin1_space_byte_is_served(self, client, monkeypatch, key):
+        """«à» y «Å» acaban en los bytes 0xA0 y 0x85 en UTF-8, que en latin-1 son NBSP y NEL:
+        el `strip()` de la cadena se los comía y la clave correcta daba 401."""
+        monkeypatch.setenv("API_KEY", key)
+        headers = {"Authorization": b"Bearer " + key.encode()}
+
+        assert client.post("/generate", json={"prompt": "hola"}, headers=headers).status_code == 200
+
     def test_the_scheme_is_case_insensitive(self, client):
         response = client.post("/generate", json={"prompt": "hola"}, headers={"Authorization": f"bearer {KEY}"})
 
