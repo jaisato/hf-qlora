@@ -11,7 +11,7 @@ aiohttp==3.14.5
     # via fsspec
 aiosignal==1.4.0
     # via aiohttp
-annotated-doc==0.0.6
+annotated-doc==0.0.7
     # via
     #   fastapi
     #   typer
@@ -27,13 +27,13 @@ attrs==26.1.0
     # via aiohttp
 bitsandbytes==0.50.2
     # via -r requirements.txt
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
     #   requests
     #   sentry-sdk
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
 click==8.5.1
     # via
@@ -48,9 +48,9 @@ dill==0.4.1
     # via
     #   datasets
     #   multiprocess
-fastapi==0.163.1
+fastapi==0.165.0
     # via -r requirements.txt
-filelock==4.2.10
+filelock==4.3.1
     # via
     #   -r requirements.txt
     #   datasets
@@ -95,7 +95,7 @@ idna==3.20
     #   yarl
 jinja2==3.1.6
     # via torch
-markdown-it-py==4.2.0
+markdown-it-py==4.3.0
     # via rich
 markupsafe==3.0.4
     # via jinja2
@@ -123,7 +123,7 @@ opentelemetry-api==1.45.2
     # via
     #   fastapi
     #   wandb
-packaging==26.3
+packaging==26.4
     # via
     #   accelerate
     #   bitsandbytes
@@ -137,7 +137,7 @@ pandas==2.3.3
     # via datasets
 peft==0.20.0
     # via -r requirements.txt
-platformdirs==4.12.4
+platformdirs==4.14.8
     # via wandb
 propcache==0.5.4
     # via
@@ -153,12 +153,12 @@ psutil==7.2.2
     #   peft
 pyarrow==25.0.1
     # via datasets
-pydantic==2.14.3
+pydantic==2.14.4
     # via
     #   -r requirements.txt
     #   fastapi
     #   wandb
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pygments==2.21.0
     # via rich
@@ -168,7 +168,7 @@ python-dotenv==1.2.4
     # via uvicorn
 pytz==2026.6
     # via pandas
-pyyaml==6.0.3
+pyyaml==6.0.4
     # via
     #   -r requirements.txt
     #   accelerate
@@ -178,7 +178,7 @@ pyyaml==6.0.3
     #   transformers
     #   uvicorn
     #   wandb
-regex==2026.9.29
+regex==2026.11.25
     # via transformers
 requests==2.34.2
     # via
