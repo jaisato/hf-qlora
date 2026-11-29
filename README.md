@@ -405,6 +405,10 @@ python -m src.batch_infer --config configs/qwen15b_8gb.yaml \
 
 Cada línea de entrada puede traer `prompt`, `instruction` (+`input`) o
 `messages`, con un `id` opcional (si no lo hay, el id es el número de línea).
+`prompt` también puede ser una lista de mensajes, como en el formato
+prompt/completion del dataset, así que un fichero de evaluación se responde tal
+cual (su `completion` se ignora); un objeto o una lista donde se espera texto
+es un error de la fila, no una pregunta.
 En `messages`, cada mensaje tiene que traer `role` y un `content` de texto no
 vacío: sin esa comprobación, un `content` nulo o ausente se generaba a partir de
 la palabra «None» o de nada, y la respuesta salía con el mismo aspecto que

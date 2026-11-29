@@ -168,6 +168,78 @@ class TestRowToRequest:
         with pytest.raises(InvalidConversation):
             batch_infer.row_to_request({"messages": messages}, line=1)
 
+    def test_a_prompt_given_as_messages_is_a_conversation(self, batch_infer):
+        """La forma conversacional de prompt/completion que admite el entrenamiento.
+
+        Leída como texto, `str()` la convertía en su repr y esa cadena -con
+        corchetes, comillas y `'role': 'user'`- era la pregunta que se generaba.
+        """
+        row = {
+            "prompt": [
+                {"role": "system", "content": "Eres útil"},
+                {"role": "user", "content": "¿Qué es LoRA?"},
+            ],
+            "completion": [{"role": "assistant", "content": "Una técnica de ajuste."}],
+        }
+
+        request = batch_infer.row_to_request(row, line=1, system_prompt="El de la configuración")
+
+        assert request.history == [{"role": "user", "content": "¿Qué es LoRA?"}]
+        assert request.prompt == "¿Qué es LoRA?"
+        assert request.system_prompt == "Eres útil"
+
+    def test_a_prompt_list_without_system_takes_the_configured_one(self, batch_infer):
+        row = {"prompt": [{"role": "user", "content": "Hola"}]}
+
+        request = batch_infer.row_to_request(row, line=1, system_prompt="Eres útil")
+
+        assert request.system_prompt == "Eres útil"
+        assert request.history == [{"role": "user", "content": "Hola"}]
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"prompt": []},
+            {"prompt": ["hola"]},
+            {"prompt": [{"role": "user", "content": None}]},
+            # Un objeto o una lista donde se espera texto: su repr no es una pregunta.
+            {"prompt": {"text": "Hola"}},
+            {"instruction": ["Resume", "esto"]},
+            {"instruction": "Resume", "input": {"texto": "Un texto"}},
+        ],
+    )
+    def test_structured_values_that_are_not_a_request(self, batch_infer, row):
+        from src.data_utils import UnknownFormat
+
+        with pytest.raises(UnknownFormat):
+            batch_infer.row_to_request(row, line=1)
+
+    def test_a_prompt_list_with_bad_roles(self, batch_infer):
+        from src.chat import InvalidConversation
+
+        with pytest.raises(InvalidConversation):
+            batch_infer.row_to_request({"prompt": [{"role": "assistant", "content": "Hola"}]}, line=1)
+
+    def test_a_prompt_list_row_is_generated_from_its_messages(self, batch_infer, tmp_path):
+        """De punta a punta por `read_requests`: la fila del fichero de evaluación tal cual."""
+        path = write_jsonl(
+            tmp_path / "in.jsonl",
+            [
+                {
+                    "id": "e1",
+                    "prompt": [{"role": "user", "content": "¿Qué es QLoRA?"}],
+                    "completion": [{"role": "assistant", "content": "LoRA sobre 4 bits."}],
+                }
+            ],
+        )
+
+        requests, failures, _ = batch_infer.read_requests(path)
+
+        assert failures == []
+        assert [(request.id, request.history) for request in requests] == [
+            ("e1", [{"role": "user", "content": "¿Qué es QLoRA?"}])
+        ]
+
 
 class TestReadingAndResuming:
     def test_reads_requests_and_records_the_unreadable_ones(self, batch_infer, tmp_path):

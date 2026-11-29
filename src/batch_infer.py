@@ -94,8 +94,8 @@ def row_to_request(row: dict[str, Any], line: int, system_prompt: str | None = N
     """Normaliza una fila de entrada a `(id, conversación)`.
 
     Admite las mismas formas que el dataset de entrenamiento salvo la respuesta,
-    que aquí es justo lo que falta: `messages`, `prompt` o
-    `instruction`(+`input`).
+    que aquí es justo lo que falta: `messages`, `prompt` (texto o lista de
+    mensajes) o `instruction`(+`input`).
 
     `system_prompt` es el de la configuración (`dataset.system_prompt`), y se
     aplica a la fila que no traiga uno suyo. El entrenamiento lo antepone y la
@@ -107,55 +107,84 @@ def row_to_request(row: dict[str, Any], line: int, system_prompt: str | None = N
 
     Raises:
         UnknownFormat: si la fila no trae ninguna de ellas.
-        InvalidConversation: si `messages` no alterna papeles.
+        InvalidConversation: si `messages` (o un `prompt` en forma de lista) no
+            alterna papeles.
     """
     identifier = identifier_of(row, line)
 
     messages = row.get("messages")
     if messages is not None:
-        if not isinstance(messages, list) or not messages:
-            raise UnknownFormat("messages tiene que ser una lista de mensajes no vacía.")
-        if not all(isinstance(message, dict) for message in messages):
-            # `["hola"]` es una lista de mensajes plausible a la vista y un
-            # AttributeError en cuanto se le pide `.get`. Sin esto, una sola
-            # fila así reventaba la lectura entera antes de generar nada, en
-            # vez de quedarse en la lista de fallos como cualquier otra.
-            raise UnknownFormat("cada elemento de messages tiene que ser un objeto con role y content.")
+        return _conversation_request(identifier, messages, "messages", system_prompt)
 
-        sent: list[Message] = []
-        for message in messages:
-            role = message.get("role")
-            content = message.get("content")
+    # `prompt` también puede ser una lista de mensajes: es la forma
+    # conversacional de prompt/completion que admite el entrenamiento
+    # (docs/DATASET_FORMAT.md), y la del fichero de evaluación que se quiere
+    # responder por lotes. Leído como texto, `str()` lo convertía en su repr
+    # -"[{'role': 'user', 'content': ...}]"- y esa cadena entera se enviaba
+    # como la pregunta del usuario: el modelo contestaba a un volcado de
+    # Python y la salida tenía el mismo aspecto que cualquier otra.
+    prompt = row.get("prompt")
+    if isinstance(prompt, list):
+        return _conversation_request(identifier, prompt, "prompt", system_prompt)
 
-            if not isinstance(role, str) or not role.strip():
-                raise UnknownFormat("cada mensaje tiene que traer un role.")
-
-            # `str(None)` es la cadena "None", y `.get("content", "")` convierte
-            # un content ausente en "". Un mensaje sin texto se generaba
-            # entonces a partir de la palabra "None" o de nada en absoluto, y la
-            # respuesta salía con el mismo aspecto que cualquier otra: ni la
-            # fila decía lo que se generó ni el fichero de salida decía que algo
-            # hubiera ido mal.
-            if not isinstance(content, str) or not content.strip():
-                raise UnknownFormat("cada mensaje tiene que traer un content de texto no vacío.")
-
-            sent.append({"role": role, "content": content})
-        # Sobre la secuencia tal cual llegó, como en la API: validarla después
-        # de quitar los system deja pasar una fila con varios, o con uno en
-        # medio, que se reinterpreta en silencio quedándose con el último.
-        validate_conversation_roles(sent)
-
-        system = [message["content"] for message in sent if message["role"] == "system"]
-        history: list[Message] = [message for message in sent if message["role"] != "system"]
-        return Row(identifier, str(history[-1]["content"]), system[0] if system else system_prompt, history)
-
-    text = _clean(row.get("prompt")) or _clean(row.get("instruction")) or _clean(row.get("question"))
+    text = _text_field(row, "prompt") or _text_field(row, "instruction") or _text_field(row, "question")
     if not text:
         raise UnknownFormat("La fila no tiene prompt, instruction, question ni messages.")
-    context = _clean(row.get("input")) or _clean(row.get("context"))
+    context = _text_field(row, "input") or _text_field(row, "context")
     if context:
         text = f"{text}\n\nEntrada/contexto:\n{context}"
     return Row(identifier, text, system_prompt, [{"role": "user", "content": text}])
+
+
+def _text_field(row: dict[str, Any], key: str) -> str:
+    """El texto de una columna, o "" si no está.
+
+    Un objeto o una lista donde se espera texto no es una pregunta: `str()` daba
+    su repr, que se generaba como si lo fuera.
+    """
+    value = row.get(key)
+    if isinstance(value, (dict, list)):
+        raise UnknownFormat(f"{key} tiene que ser texto, no {type(value).__name__}.")
+    return _clean(value)
+
+
+def _conversation_request(identifier: str, messages: Any, field: str, system_prompt: str | None) -> Row:
+    """Una petición a partir de una lista de mensajes (`messages` o `prompt`)."""
+    if not isinstance(messages, list) or not messages:
+        raise UnknownFormat(f"{field} tiene que ser una lista de mensajes no vacía.")
+    if not all(isinstance(message, dict) for message in messages):
+        # `["hola"]` es una lista de mensajes plausible a la vista y un
+        # AttributeError en cuanto se le pide `.get`. Sin esto, una sola
+        # fila así reventaba la lectura entera antes de generar nada, en
+        # vez de quedarse en la lista de fallos como cualquier otra.
+        raise UnknownFormat(f"cada elemento de {field} tiene que ser un objeto con role y content.")
+
+    sent: list[Message] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+
+        if not isinstance(role, str) or not role.strip():
+            raise UnknownFormat("cada mensaje tiene que traer un role.")
+
+        # `str(None)` es la cadena "None", y `.get("content", "")` convierte
+        # un content ausente en "". Un mensaje sin texto se generaba
+        # entonces a partir de la palabra "None" o de nada en absoluto, y la
+        # respuesta salía con el mismo aspecto que cualquier otra: ni la
+        # fila decía lo que se generó ni el fichero de salida decía que algo
+        # hubiera ido mal.
+        if not isinstance(content, str) or not content.strip():
+            raise UnknownFormat("cada mensaje tiene que traer un content de texto no vacío.")
+
+        sent.append({"role": role, "content": content})
+    # Sobre la secuencia tal cual llegó, como en la API: validarla después
+    # de quitar los system deja pasar una fila con varios, o con uno en
+    # medio, que se reinterpreta en silencio quedándose con el último.
+    validate_conversation_roles(sent)
+
+    system = [message["content"] for message in sent if message["role"] == "system"]
+    history: list[Message] = [message for message in sent if message["role"] != "system"]
+    return Row(identifier, str(history[-1]["content"]), system[0] if system else system_prompt, history)
 
 
 def digest(raw: str) -> str:
