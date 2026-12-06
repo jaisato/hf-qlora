@@ -364,6 +364,33 @@ class TestCommand:
         assert "no cabe en el contexto" in out
         assert "Generado" not in out
 
+    def test_sample_text_is_printed_verbatim_not_as_markup(self, evaluate_module, tmp_path, capsys, monkeypatch):
+        """El texto de las muestras viene del dataset y del modelo, no es markup de rich.
+
+        Un `[/INST]` -el cierre de turno de Llama 2, texto normal- en el prompt
+        o en lo generado reventaba con MarkupError al imprimir el informe, y un
+        `[doc](url)` salía sin el `[doc]`.
+        """
+        write_jsonl(tmp_path, ROWS)
+        config = write_config(tmp_path)
+        original = evaluate_module.evaluate
+        texts = {"prompt": "[INST] P [/INST]", "reference": "ver [doc](https://x.io)", "generated": "G [/b]"}
+
+        def with_bracketed_samples(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result.samples = [dict(texts), {**texts, "error": "fallo [/x]"}]
+            result.samples[1].pop("generated")
+            return result
+
+        monkeypatch.setattr(evaluate_module, "evaluate", with_bracketed_samples)
+
+        code = evaluate_module.main(["--config", str(config), "--samples", "2", "--output", str(tmp_path / "m.json")])
+
+        assert code == 0
+        out = capsys.readouterr().out
+        for text in (*texts.values(), "fallo [/x]"):
+            assert text in out
+
     def test_missing_eval_file_exits_two(self, evaluate_module, tmp_path, capsys):
         config = write_config(tmp_path)
 
