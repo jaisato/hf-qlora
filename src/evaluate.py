@@ -25,6 +25,7 @@ from typing import Any
 
 import torch
 from rich.console import Console
+from rich.text import Text
 
 from src.chat import ContextBudgetExceeded, Message, encode_rendered
 from src.cli_args import not_negative_int, positive_int
@@ -313,6 +314,11 @@ def overwrites(destination: Path, source: Path) -> bool:
         return False
 
 
+def _labelled(label: str, style: str, text: str) -> Text:
+    """`label` con su estilo y `text` literal, sin interpretar su markup."""
+    return Text.assemble((label, style), " ", text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evalúa un adaptador entrenado: pérdida y perplejidad.")
     parser.add_argument("--config", default="configs/qwen15b_8gb.yaml")
@@ -438,15 +444,19 @@ def main(argv: list[str] | None = None) -> int:
             f"{result.skipped_too_long} más largos que max_length={config.training.max_length}"
         )
     for sample in result.samples:
-        console.print(f"\n[bold]Prompt:[/bold] {sample['prompt']}")
-        console.print(f"[dim]Referencia:[/dim] {sample['reference']}")
+        # El texto de las muestras -del dataset y del modelo- va como `Text`, sin
+        # pasar por el markup de rich: un `[/INST]` en el prompt o en lo
+        # generado reventaba con MarkupError después de la evaluación entera, y
+        # un `[texto](url)` se imprimía sin el `[texto]`.
+        console.print(_labelled("\nPrompt:", "bold", sample["prompt"]))
+        console.print(_labelled("Referencia:", "dim", sample["reference"]))
         # Una muestra que no se pudo generar trae "error" en vez de "generated".
         # Indexar sin mirar reventaba con KeyError al final de una evaluación
         # entera: se pierde la métrica, que es justo lo caro de calcular.
         if "error" in sample:
-            console.print(f"[bold red]Sin generar:[/bold red] {sample['error']}")
+            console.print(_labelled("Sin generar:", "bold red", sample["error"]))
         else:
-            console.print(f"[bold green]Generado:[/bold green] {sample['generated']}")
+            console.print(_labelled("Generado:", "bold green", sample["generated"]))
     console.print(f"\nMétricas escritas en {destination}")
     return 0
 

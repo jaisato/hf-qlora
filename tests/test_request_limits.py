@@ -4,10 +4,14 @@ Estas reglas acotan lo que un cliente puede hacer tokenizar y copiar a la GPU,
 así que conviene que estén cubiertas: son el tope de coste por petición.
 """
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
-from api.schemas import MAX_MESSAGES, MAX_TOTAL_CHARS, GenerateRequest
+from api.schemas import MAX_BODY_BYTES, MAX_MESSAGES, MAX_TOTAL_CHARS, GenerateRequest
+
+JSON = {"Content-Type": "application/json"}
 
 
 def test_rejects_a_conversation_over_the_total_budget():
@@ -67,3 +71,74 @@ def test_max_new_tokens_stays_bounded():
     """El otro extremo del coste: lo que se genera, no lo que entra."""
     with pytest.raises(ValidationError):
         GenerateRequest(prompt="hola", max_new_tokens=100_000)
+
+
+class TestBodySizeLimit:
+    """El tope de bytes del cuerpo HTTP (`MAX_BODY_BYTES`).
+
+    FastAPI lee el cuerpo entero y lo decodifica como JSON antes de resolver
+    las dependencias de la ruta, así que los topes del esquema -y la propia
+    `API_KEY`- llegaban después de haber guardado en memoria lo que el cliente
+    quisiera mandar. Este tope corta antes de leer.
+    """
+
+    @staticmethod
+    def oversized() -> bytes:
+        return b'{"prompt": "' + b"a" * MAX_BODY_BYTES + b'"}'
+
+    def test_the_worst_case_body_the_schema_admits_is_served(self, client):
+        """Cada carácter un par sustituto escapado (12 bytes): lo que `json.dumps` hace por defecto."""
+        body = json.dumps({"prompt": "\U0001f600" * MAX_TOTAL_CHARS, "max_new_tokens": 4})
+
+        assert len(body.encode("utf-8")) > 12 * MAX_TOTAL_CHARS
+        assert client.post("/generate", content=body, headers=JSON).status_code == 200
+
+    def test_an_oversized_body_is_a_413(self, client):
+        response = client.post("/generate", content=self.oversized(), headers=JSON)
+
+        assert response.status_code == 413
+
+    @pytest.mark.parametrize("path", ["/generate", "/generate/stream", "/v1/chat/completions"])
+    def test_the_limit_runs_before_the_api_key(self, client, monkeypatch, path):
+        """Sin clave, el cuerpo enorme ni se lee: 413, no un 401 después de leerlo entero."""
+        monkeypatch.setenv("API_KEY", "clave-de-prueba")
+
+        response = client.post(path, content=self.oversized(), headers=JSON)
+
+        assert response.status_code == 413
+
+    @staticmethod
+    def chunks():
+        """Un cuerpo por trozos y sin `Content-Length`: no hay nada que mirar por adelantado."""
+        yield b'{"messages": [{"role": "user", "content": "'
+        sent = 0
+        while sent <= MAX_BODY_BYTES:
+            yield b"a" * 65536
+            sent += 65536
+        yield b'"}]}'
+
+    def test_a_chunked_body_is_counted_as_it_arrives(self, client):
+        response = client.post("/generate", content=self.chunks(), headers=JSON)
+
+        assert response.status_code == 413
+
+    def test_a_chunked_413_on_v1_comes_in_the_openai_envelope(self, client):
+        """Con `Content-Length` responde Starlette en texto plano; por trozos, el manejador de /v1."""
+        response = client.post("/v1/chat/completions", content=self.chunks(), headers=JSON)
+
+        assert response.status_code == 413
+        assert response.json()["error"] == {
+            "message": "Content Too Large",
+            "type": "invalid_request_error",
+            "code": 413,
+        }
+
+    def test_extra_fields_within_the_limit_are_still_ignored(self, client):
+        """Los clientes de OpenAI mandan campos que aquí no se usan; caben de sobra."""
+        body = {
+            "messages": [{"role": "user", "content": "hola"}],
+            "max_tokens": 4,
+            "tools": [{"type": "function", "function": {"name": "f", "description": "x" * 200_000}}],
+        }
+
+        assert client.post("/v1/chat/completions", json=body).status_code == 200

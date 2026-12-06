@@ -10,6 +10,7 @@ from typing import Any
 
 import torch
 from rich.console import Console
+from rich.text import Text
 from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
 
 from src.chat import (
@@ -523,7 +524,7 @@ def interactive_loop(
             )
             continue
 
-        console.print(f"\n[bold green]Asistente>[/bold green] {answer}")
+        console.print(Text.assemble("\n", ("Asistente>", "bold green"), " ", answer))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -574,7 +575,13 @@ def main(argv: list[str] | None = None) -> None:
             top_p=top_p,
             repetition_penalty=repetition_penalty,
         )
-        console.print(answer)
+        # Como `Text`, no como cadena: rich lee el markup de las cadenas, y lo
+        # que escribe el modelo no es markup. Un `[/INST]` -texto normal para
+        # las plantillas Llama 2 y Mistral, que `skip_special_tokens` no quita-
+        # o un `[/code]` reventaba con MarkupError, y un `[texto](url)` perdía
+        # el `[texto]` sin decir nada. Lo mismo arriba, en el modo interactivo,
+        # donde el fallo se llevaba además la conversación entera.
+        console.print(Text(answer))
         return
 
     interactive_loop(

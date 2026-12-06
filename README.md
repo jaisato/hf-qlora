@@ -387,6 +387,7 @@ llega también en el sobre de OpenAI.
 | `ATTN_IMPLEMENTATION` | `sdpa` | Implementación de atención (`sdpa`, `eager`, `flash_attention_2`). |
 | `GENERATION_QUEUE_TIMEOUT_S` | `60` | Segundos que espera una petición a que el modelo quede libre antes de devolver `503`. Sólo se genera de una en una, y el cronómetro corre desde que la petición entra. `0` es «sin cola»: se atiende si el turno está libre y se rechaza al instante si no lo está, sin esperar. |
 | `MAX_TOTAL_CHARS` | `32000` | Máximo de caracteres sumando `prompt` y todos los `messages`. |
+| `MAX_BODY_BYTES` | 12 × `MAX_TOTAL_CHARS` + 1 MiB | Máximo de bytes del cuerpo HTTP. FastAPI lee y decodifica el cuerpo entero antes de comprobar `API_KEY` y de validar el esquema, así que sin tope cualquiera que llegue al puerto podía llenar la RAM del proceso; pasado el tope la respuesta es **413** sin leer el resto. El valor por defecto admite cualquier petición que pase `MAX_TOTAL_CHARS`, aunque el cliente escape cada carácter en JSON. |
 | `API_KEY` | (vacía) | Si se define, `/generate`, `/generate/stream` y `/v1/chat/completions` exigen `Authorization: Bearer <API_KEY>` (401 si falta o no coincide). `/health` queda abierta, pero sin la clave sólo dice `ok`/`loaded`/`loading`. Imprescindible con `BIND_ADDRESS=0.0.0.0`. |
 
 Un valor mal formado (por ejemplo `GENERATION_QUEUE_TIMEOUT_S=60s`) no impide arrancar: se registra un aviso y se usa el valor por defecto.

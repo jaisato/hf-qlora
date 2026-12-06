@@ -184,6 +184,54 @@ class TestMain:
         assert "Asistente>" in capsys.readouterr().out
 
 
+# Lo que un modelo escribe sin querer decir nada a rich: el cierre de turno de
+# las plantillas Llama 2 / Mistral (texto normal, `skip_special_tokens` no lo
+# quita) y un enlace en Markdown. Corto, para que rich no lo parta en dos líneas.
+BRACKETED_ANSWER = "Hecho [/INST] ver [doc](https://x.io)"
+
+
+class TestModelTextIsNotMarkup:
+    """Lo que genera el modelo se imprime tal cual, no como markup de rich.
+
+    `console.print(cadena)` interpreta los corchetes: `[/INST]` reventaba con
+    MarkupError -en el modo interactivo, llevándose la conversación- y
+    `[doc]` desaparecía de la salida sin decir nada.
+    """
+
+    def test_the_interactive_answer_is_printed_verbatim(self, ml_stubs, monkeypatch, capsys):
+        infer = _infer()
+        monkeypatch.setattr(infer, "generate_text", lambda *args, **kwargs: BRACKETED_ANSWER)
+        turns = iter(["hola", "otra"])
+
+        def read_input(prompt):
+            try:
+                return next(turns)
+            except StopIteration:
+                raise EOFError from None
+
+        infer.interactive_loop(
+            FakeModel(),
+            FakeTokenizer(),
+            system_prompt=None,
+            max_new_tokens=4,
+            temperature=0.0,
+            top_p=1.0,
+            repetition_penalty=1.0,
+            read_input=read_input,
+        )
+
+        # Los dos turnos: el primero ya no tumba la sesión.
+        assert capsys.readouterr().out.count(f"Asistente> {BRACKETED_ANSWER}") == 2
+
+    def test_the_prompt_mode_answer_is_printed_verbatim(self, ml_stubs, tmp_path, monkeypatch, capsys):
+        infer = _infer()
+        monkeypatch.setattr(infer, "generate_text", lambda *args, **kwargs: BRACKETED_ANSWER)
+
+        infer.main(["--config", str(write_config(tmp_path)), "--prompt", "hola"])
+
+        assert BRACKETED_ANSWER in capsys.readouterr().out
+
+
 class TestEndsWithEos:
     """La detección de EOS, contra listas y contra tensores.
 

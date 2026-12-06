@@ -41,7 +41,9 @@ tokenizers>=0.21.0,<1.0.0
 sentencepiece>=0.2.0,<1.0.0
 protobuf>=5.27.0,<8.0.0
 pyyaml>=6.0.2,<7.0.0
-fastapi>=0.115.0,<1.0.0
+# fastapi 0.164 trae `max_body_size`, el tope del cuerpo que api/app.py usa
+# para no leer en memoria cualquier tamaño antes de comprobar la clave.
+fastapi>=0.164.0,<1.0.0
 uvicorn[standard]>=0.34.0,<1.0.0
 pydantic>=2.10.0,<3.0.0
 wandb>=0.19.0,<1.0.0
