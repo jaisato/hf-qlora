@@ -48,9 +48,9 @@ dill==0.4.1
     # via
     #   datasets
     #   multiprocess
-fastapi==0.165.0
+fastapi==0.165.2
     # via -r requirements.txt
-filelock==4.3.1
+filelock==4.3.3
     # via
     #   -r requirements.txt
     #   datasets
@@ -87,7 +87,7 @@ huggingface-hub==1.33.0
     #   peft
     #   tokenizers
     #   transformers
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   httpx
@@ -137,7 +137,7 @@ pandas==2.3.3
     # via datasets
 peft==0.20.0
     # via -r requirements.txt
-platformdirs==4.14.8
+platformdirs==4.14.9
     # via wandb
 propcache==0.5.4
     # via
@@ -178,7 +178,7 @@ pyyaml==6.0.4
     #   transformers
     #   uvicorn
     #   wandb
-regex==2026.11.25
+regex==2026.12.2
     # via transformers
 requests==2.34.2
     # via
