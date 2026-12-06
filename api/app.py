@@ -26,6 +26,7 @@ from starlette.types import Receive, Scope, Send
 
 from api.schemas import (
     GENERATION_QUEUE_TIMEOUT_S,
+    MAX_BODY_BYTES,
     ChatCompletionChoice,
     ChatCompletionMessage,
     ChatCompletionRequest,
@@ -160,6 +161,9 @@ app = FastAPI(
     title="HF QLoRA Local API",
     version="0.2.0",
     lifespan=lifespan,
+    # El cuerpo se lee antes de comprobar la clave: sin tope, cualquiera llena
+    # la RAM antes de recibir el 401 (ver MAX_BODY_BYTES en api/schemas.py).
+    max_body_size=MAX_BODY_BYTES,
 )
 
 
@@ -719,6 +723,7 @@ def _openai_error(status: int, message: str, headers: Mapping[str, str] | None =
     kind = {
         400: "invalid_request_error",
         401: "invalid_request_error",
+        413: "invalid_request_error",
         422: "invalid_request_error",
         503: "server_error",
     }.get(status, "api_error")

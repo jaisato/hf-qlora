@@ -15,7 +15,8 @@ uv>=0.5.0,<1.0.0
 # Dependencias de ejecución ligeras que los tests importan sin dobles.
 pyyaml>=6.0.2,<7.0.0
 pydantic>=2.10.0,<3.0.0
-fastapi>=0.115.0,<1.0.0
+# >=0.164: `max_body_size`, que api/app.py usa (ver requirements.txt).
+fastapi>=0.164.0,<1.0.0
 # httpx 0.x no es opcional: huggingface_hub 1.x lo importa directamente
 # (huggingface_hub/utils/__init__.py), así que quitarlo rompe la recogida de
 # tests/test_hub.py, tests/test_push_to_hub.py y tests/test_train_helpers.py con

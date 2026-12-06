@@ -83,6 +83,24 @@ MAX_MESSAGES = 50
 # total por petición queda limitado por los dos extremos.
 MAX_TOTAL_CHARS = env_int("MAX_TOTAL_CHARS", MAX_TEXT_CHARS, minimum=1)
 
+# Tope del cuerpo HTTP en bytes, que se aplica antes de que nadie lo lea.
+#
+# Los dos topes de arriba acotan la petición ya validada, pero FastAPI lee el
+# cuerpo entero en memoria y lo decodifica como JSON *antes* de resolver las
+# dependencias de la ruta: antes que `require_api_key` y antes que pydantic.
+# Sin este tope, cualquiera que llegase al puerto -con API_KEY o sin ella- podía
+# mandar cientos de megas que el proceso guardaba y parseaba enteros para acabar
+# respondiendo 401 o 422, y unas pocas peticiones así a la vez dejan sin RAM al
+# proceso que tiene el modelo cargado. Pasado el tope la respuesta es 413.
+#
+# El valor por defecto deja pasar cualquier petición que el esquema admita: 12
+# bytes por carácter es el peor caso del JSON (un carácter fuera del plano
+# básico escapado como par sustituto, `😀`, que `len()` cuenta como
+# uno), y el MiB de más cubre claves, sobres de los mensajes y los campos de
+# OpenAI que se ignoran (`tools`, `response_format`...). Crece solo si se sube
+# MAX_TOTAL_CHARS.
+MAX_BODY_BYTES = env_int("MAX_BODY_BYTES", 12 * MAX_TOTAL_CHARS + 1024 * 1024, minimum=1)
+
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"] = "user"

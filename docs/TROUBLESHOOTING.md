@@ -111,6 +111,10 @@ docker compose build --no-cache
 - `El modelo está ocupado`: sólo se genera de una en una y la cola superó `GENERATION_QUEUE_TIMEOUT_S`.
 - `Sin memoria en el dispositivo`: OOM en la GPU; reduce `max_new_tokens` o el historial.
 
+## La API responde 413
+
+- `Content Too Large`: el cuerpo de la petición pasa de `MAX_BODY_BYTES` (por defecto, 12 bytes por carácter de `MAX_TOTAL_CHARS` más 1 MiB). Se corta antes de leerlo entero. Si de verdad necesitas peticiones mayores, sube `MAX_TOTAL_CHARS` (el tope de bytes crece con él) o fija `MAX_BODY_BYTES`.
+
 ## La API responde 422
 
 - Los papeles de `messages` no alternan `user`/`assistant` empezando por `user`, hay más de un `system` o la conversación no termina en `user`. El detalle indica la posición del mensaje que falla.
