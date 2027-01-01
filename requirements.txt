@@ -5,7 +5,7 @@
 # `requirements-torch.txt`, que el lock usa como restricción.
 #
 # Las cotas superiores excluyen las ramas mayores que aún no se han verificado
-# con este código (transformers 6.x, trl 1.x, huggingface_hub 2.x). El fichero
+# con este código (transformers 6.x, trl 1.x, huggingface_hub 3.x). El fichero
 # reproducible es `requirements.lock`, que se genera con `make lock`.
 #
 # transformers < 5 arrastra cuatro avisos sin arreglo dentro de la rama 4.x, y
@@ -13,13 +13,18 @@
 # from_pretrained (PYSEC-2026-2289, fix 5.3.0), reanudar desde un checkpoint
 # (PYSEC-2026-2288, 5.0.0), guardar el tokenizador (CVE-2026-9856, 5.10.0) y
 # la ruta LightGlue (PYSEC-2026-2290, 5.5.0). El suelo que los cierra todos es
-# 5.10.0. La 5 cambia tres argumentos que este código pasaba: `warmup_ratio`
-# pasa a `warmup_steps` (float = proporción), `save_safetensors` desaparece y
-# `torch_dtype` es `dtype`; src/train.py y src/model_loader.py lo explican.
-transformers>=5.10.0,<6.0.0
+# 5.10.0. CVE-2026-145808 (el pin `force_model` de `transformers serve`) se
+# corrige en 5.25.0, así que el suelo actual es 5.25.0. La 5 cambia tres
+# argumentos que este código pasaba: `warmup_ratio` pasa a `warmup_steps`
+# (float = proporción), `save_safetensors` desaparece y `torch_dtype` es
+# `dtype`; src/train.py y src/model_loader.py lo explican.
+# Desde 5.25.0 transformers exige huggingface_hub 2.x y el paquete `kernels`.
+transformers>=5.25.0,<6.0.0
 # datasets <= 5.0.0: PYSEC-2026-3716, path traversal por `file_name` en los
-# builders de carpeta. Corregido en 5.0.1.
-datasets>=5.0.1,<6.0.0
+# builders de carpeta. Corregido en 5.0.1. 5.0.1 exige huggingface_hub<2, y
+# transformers 5.25 exige huggingface_hub>=2.4, así que el suelo pasa a 5.1.0
+# (primera 5.x que admite hub 2.x).
+datasets>=5.1.0,<6.0.0
 # accelerate < 1.15.0: CVE-2026-69112, path traversal por entradas `weight_map`
 # sin sanear en el índice de un checkpoint fragmentado (load_checkpoint_in_model
 # y load_checkpoint_and_dispatch). Corregido en 1.15.0.
@@ -31,13 +36,14 @@ bitsandbytes>=0.45.0,<1.0.0
 # El arreglo completo de los avisos de la rama 3.x exige Python >=3.11.
 # La imagen y el lock usan Python 3.12; no se aceptan excepciones de seguridad.
 filelock>=4.2.1,<5.0.0
-# transformers 5.x exige huggingface_hub 1.x, así que la cota anterior
-# (<1.0.0) no tenía intersección con él y la instalación terminaba en
-# ResolutionImpossible. Lo que este kit importa del paquete (create_repo,
-# upload_folder, update_repo_settings en src/push_to_hub.py) sigue en 1.x.
-huggingface_hub>=1.5.0,<2.0.0
+# transformers >=5.25.0 exige huggingface_hub>=2.4.0,<3, así que la cota
+# anterior (<2.0.0) no tenía intersección con él y la instalación terminaba
+# en ResolutionImpossible. Lo que este kit importa del paquete (create_repo,
+# upload_folder, update_repo_settings en src/hub.py) sigue en 2.x.
+huggingface_hub>=2.4.0,<3.0.0
 safetensors>=0.5.0,<1.0.0
-tokenizers>=0.21.0,<1.0.0
+# transformers 5.25 exige tokenizers>=0.23.1,<0.24.0; la 1.x queda fuera.
+tokenizers>=0.23.1,<0.24.0
 sentencepiece>=0.2.0,<1.0.0
 protobuf>=5.27.0,<8.0.0
 pyyaml>=6.0.2,<7.0.0

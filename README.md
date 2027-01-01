@@ -704,7 +704,7 @@ make test RUNNER=
 
 | Fichero | Qué es |
 |---------|--------|
-| `requirements.txt` | Dependencias de ejecución con cotas (`transformers>=5.10,<6`, `datasets>=5.0.1,<6`, `trl<1`, `huggingface_hub>=1.5,<2`, ...). |
+| `requirements.txt` | Dependencias de ejecución con cotas (`transformers>=5.25,<6`, `datasets>=5.1,<6`, `trl<1`, `huggingface_hub>=2.4,<3`, ...). |
 | `requirements.lock` | Resolución exacta de las anteriores para Python 3.12/Linux, generada con `scripts/lock.sh`. Es lo que instala el Dockerfile. |
 | `requirements-torch.txt` | Versión de torch (2.13.0). Se instala aparte con el wheel de la plataforma (cu129 en Docker, cpu en CI) y sirve de restricción al compilar el lock. |
 | `requirements-dev.txt` | Herramientas (pytest, ruff, mypy, pip-audit, uv) y las dependencias ligeras que importan los tests. |
@@ -751,8 +751,11 @@ Las cotas anteriores (`transformers<5`, `datasets<5`, `huggingface_hub<1`)
 arrastraban cinco avisos de seguridad sin arreglo dentro de esas ramas
 (PYSEC-2026-2288/2289/2290 y CVE-2026-9856 en transformers, PYSEC-2026-3716 en
 datasets), que `scripts/audit.sh` tenía que aceptar uno a uno. El suelo que
-los cierra todos es transformers 5.10 y datasets 5.0.1. Lo que cambió en el
-código al subir de rama mayor, por si mantienes un fork con la 4.x:
+los cierra todos es transformers 5.10 y datasets 5.0.1. CVE-2026-145808
+sube el suelo de transformers a 5.25.0; esa versión exige `huggingface_hub`
+2.x, y datasets 5.0.1 todavía pide hub `<2`, así que el suelo de datasets
+pasa a 5.1.0. Lo que cambió en el código al subir de rama mayor, por si
+mantienes un fork con la 4.x:
 
 - `warmup_ratio` desaparece de `TrainingArguments`: la proporción del YAML
   (`training.warmup_ratio`, que conserva su nombre) viaja a `SFTConfig` como
@@ -761,7 +764,7 @@ código al subir de rama mayor, por si mantienes un fork con la 4.x:
   traducción: la 5 lo leería como un solo paso, así que el esquema lo rechaza.
 - `save_safetensors` desaparece (safetensors es el único formato de guardado).
 - `torch_dtype` pasa a `dtype` en `from_pretrained` (ya estaba hecho).
-- transformers 5 exige `huggingface_hub` 1.x; lo que este kit importa de él
+- transformers 5.25 exige `huggingface_hub` 2.x; lo que este kit importa de él
   (`create_repo`, `upload_folder`, `update_repo_settings`) no cambia.
 
 torch pasa a 2.13.0, la versión que `peft`/`trl` de esa generación piden. El

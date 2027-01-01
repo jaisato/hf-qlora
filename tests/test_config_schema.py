@@ -53,6 +53,7 @@ class TestDefaultsAndResolution:
             "cosine_with_min_lr",
             "cosine_warmup_with_min_lr",
             "warmup_stable_decay",
+            "greedy",
         ],
     )
     def test_every_scheduler_transformers_has_is_accepted(self, scheduler):
