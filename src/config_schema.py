@@ -30,12 +30,13 @@ from pydantic_core import ErrorDetails
 MixedPrecision = Literal["auto", "bf16", "bfloat16", "fp16", "float16", "half", "fp32", "float32"]
 AttnImplementation = Literal["sdpa", "eager", "flash_attention_2"]
 # Miembro por miembro `transformers.SchedulerType`, en su orden, para todo el
-# rango de transformers que fija requirements.txt (>=4.56.2,<5). El esquema
+# rango de transformers que fija requirements.txt (>=5.25.0,<6). El esquema
 # rechaza lo que no esté aquí, así que una ausencia no es una omisión: es un
 # scheduler que el runtime acepta y esta validación refusa antes de llegar a
 # él. `cosine_warmup_with_min_lr` faltaba, y una configuración que lo usaba y
 # entrenaba -la validación anterior dejaba pasar cualquier nombre- pasó a
-# fallar con ConfigError nada más arrancar.
+# fallar con ConfigError nada más arrancar. `greedy` entra con transformers
+# 5.25+.
 LrSchedulerType = Literal[
     "linear",
     "cosine",
@@ -48,6 +49,7 @@ LrSchedulerType = Literal[
     "cosine_with_min_lr",
     "cosine_warmup_with_min_lr",
     "warmup_stable_decay",
+    "greedy",
 ]
 
 

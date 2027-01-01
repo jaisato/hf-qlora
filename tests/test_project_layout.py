@@ -51,7 +51,7 @@ class TestRequirements:
         assert pins["transformers"].startswith("5.")
         assert pins["datasets"].startswith("5.")
         assert pins["trl"].startswith("0.")
-        assert pins["huggingface-hub"].startswith("1.")
+        assert pins["huggingface-hub"].startswith("2.")
 
     @pytest.mark.parametrize("name", ["requirements.txt", "requirements-dev.txt"])
     def test_every_requirement_has_an_upper_bound(self, name):
